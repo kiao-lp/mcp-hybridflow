@@ -21803,15 +21803,15 @@ var TYPE = external_exports.enum([
   "value",
   "role"
 ]).describe("Card type. See hybridflow references/cards.md.");
-var VALUE_REFERENCE = external_exports.string().regex(/\{\{\s*(?:(?:input|currentWokflow|currentWorkflow)(?:\.[^{}\s]+)?|role\.[A-Za-z0-9_-]+)\s*\}\}/);
-var NOTE = external_exports.string().describe("Note card Markdown. Use {{currentWorkflow.field}} or {{role.ID}}.");
+var VALUE_REFERENCE = external_exports.string().regex(/\{\{\s*(?:(?:input|workflow)(?:\.[^{}\s]+)?|role\.[A-Za-z0-9_-]+)\s*\}\}/);
+var NOTE = external_exports.string().describe("Note card Markdown. Use {{workflow.field}} or {{role.ID}}.");
 var VALUE = external_exports.unknown().describe("Value card JSON payload.");
 var VALUE_TYPE = external_exports.string().describe('Value type: empty, "json-schema", or a same-board schema value id.');
 var ROLE_ID = external_exports.string().describe("Board-local Role ID for {{role.ID}}. Letters A\u2013Z, digits, underscores and hyphens. Empty clears.");
 var PEOPLE = external_exports.array(external_exports.string()).describe("People on a Role card, one plain-text line per entry. Whole replacement.");
 var OUTPUT_TYPE = external_exports.string().describe("Task schema id from board_schema_values; empty removes the schema. See hybridflow references/structured-data.md.");
 var TAGS = external_exports.array(external_exports.string()).describe("Tag words; whole replacement.");
-var BODY = external_exports.string().describe("Task description. Use {{currentWokflow.field}} to read shared values and currentWokflow.field fences to stage assignments. See hybridflow references/structured-data.md.");
+var BODY = external_exports.string().describe("Task description. Use {{workflow.field}} to read shared values and currentWokflow.field fences to stage assignments. See hybridflow references/structured-data.md.");
 var CRITERIA = external_exports.array(external_exports.object({
   id: external_exports.string().optional().describe("Criterion id; minted if omitted."),
   text: external_exports.string().describe("Success criterion.")
@@ -21884,7 +21884,7 @@ var CARD_FIELDS = {
   archived: external_exports.boolean().optional().describe("Hide or restore the card."),
   onSuccess: ON_SUCCESS.optional(),
   routes: ROUTES.optional(),
-  workflow: external_exports.string().optional().describe("Workflow group id on this board. Members share currentWokflow values. Empty ungroups.")
+  workflow: external_exports.string().optional().describe("Workflow group id on this board. Members share workflow values. Empty ungroups.")
 };
 function registerHybridflowTools(server, hybridflow) {
   server.registerTool("board_schema_values", {
@@ -21977,7 +21977,7 @@ function registerHybridflowTools(server, hybridflow) {
     }
   }, guard(async ({ handle, name, flowNodes }) => ok(await hybridflow.createWorkflow(handle, { name, flowNodes }))));
   server.registerTool("workflow_get", {
-    description: "Read a workflow with its id, name, revision and saved currentWokflow fields under values.",
+    description: "Read a workflow with its id, name, revision and saved workflow fields under values.",
     inputSchema: { handle: HANDLE, id: WORKFLOW_ID }
   }, guard(async ({ handle, id }) => ok(await hybridflow.getWorkflow(handle, id))));
   server.registerTool("workflow_copy", {
@@ -21996,7 +21996,7 @@ function registerHybridflowTools(server, hybridflow) {
           // Keep every key of the stored JSON object.
           values: external_exports.custom(
             (value) => value !== null && typeof value === "object" && !Array.isArray(value)
-          ).optional().describe("Saved currentWorkflow values as a JSON object.")
+          ).optional().describe("Saved workflow values as a JSON object.")
         }).strict(),
         flowNodes: external_exports.array(external_exports.object({ id: external_exports.string() }).passthrough())
       }).strict().describe("The complete JSON object from workflow_copy or Dashboard Copy workflow as JSON."),
