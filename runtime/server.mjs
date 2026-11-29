@@ -21951,7 +21951,7 @@ function registerHybridflowTools(server, hybridflow) {
     inputSchema: { handle: HANDLE, id: CARD_ID }
   }, guard(async ({ handle, id }) => ok(await hybridflow.getFlowNode(handle, id))));
   server.registerTool("board_patch_card", {
-    description: "Patch named card fields. Nested objects and arrays are replaced whole; preserve their other entries. Read first and send ifMatch. Unknown and read-only fields are refused.",
+    description: "Patch named card fields. Nested objects and arrays are replaced whole; preserve their other entries. Read first and send ifMatch. Unknown and read-only fields are refused. To finish the AI task you are executing, use a fenced task-status block in your final reply with done, blocked or error. The runner applies that status.",
     inputSchema: {
       handle: HANDLE,
       id: CARD_ID,
