@@ -6885,8 +6885,50 @@ var require_dist = __commonJS({
   }
 });
 
-// src/hybridflow-entry.ts
+// src/server.ts
+import { existsSync, realpathSync } from "fs";
 import { pathToFileURL } from "url";
+
+// package.json
+var package_default = {
+  name: "kiao-mcp",
+  version: "2.3.0",
+  private: true,
+  type: "module",
+  bin: {
+    "kiao-mcp": "./dist/index.js",
+    "hybridflow-mcp": "./dist/hybridflow-entry.js"
+  },
+  exports: {
+    "./shared": {
+      types: "./dist/shared.d.ts",
+      import: "./dist/shared.js"
+    }
+  },
+  files: [
+    "dist",
+    "src"
+  ],
+  scripts: {
+    build: "tsup",
+    dev: "tsup --watch",
+    start: "node dist/index.js",
+    "start:hybridflow": "node dist/hybridflow-entry.js",
+    test: "vitest run",
+    "test:watch": "vitest"
+  },
+  dependencies: {
+    "@modelcontextprotocol/sdk": "^1.12.0",
+    zod: "^3.23.8"
+  },
+  devDependencies: {
+    "@types/node": "^22.0.0",
+    "kiao-worker": "file:../../reference/kiao-worker",
+    tsup: "^8.0.1",
+    typescript: "^5.3.3",
+    vitest: "^2.0.0"
+  }
+};
 
 // node_modules/zod/v3/external.js
 var external_exports = {};
@@ -21311,6 +21353,9 @@ var WorkerClient = class _WorkerClient {
   // change to this turn's owner. The store's answers — including its refusals — cross untouched.
   // play, played, settle, the usage report and the runner heartbeat are the runner's alone and
   // are not proxied, so there is no method here that reaches them.
+  hybridflowRequest(method, path, body, params) {
+    return this.boardsJson(method, "/hybridflow-runner" + path, body, void 0, params);
+  }
   async boardsJson(method, path, body, extraHeaders, params) {
     const res = await this.req(path, {
       method,
@@ -21318,7 +21363,7 @@ var WorkerClient = class _WorkerClient {
       body: body !== void 0 ? JSON.stringify(body) : void 0
     }, params);
     if (!res.ok) throw new WorkerError(await boardsFailure(path, res), res.status, res.statusText);
-    return res.json();
+    return res.status === 204 ? void 0 : res.json();
   }
   /** A boards call answered 204: there is nothing to read, only the refusal to report. */
   async boardsVoid(method, path, body) {
@@ -21740,11 +21785,14 @@ function schedule(directory, build) {
 }
 
 // src/server.ts
+function isEntrypoint(moduleUrl, script = process.argv[1]) {
+  return !!script && (pathToFileURL(script).href === moduleUrl || existsSync(script) && pathToFileURL(realpathSync(script)).href === moduleUrl);
+}
 async function startServer(name, register, diagnose) {
   const config2 = loadConfig();
   const tokens = tokenProvider(config2);
   const files = new WorkerClient(config2, tokens);
-  const server = new McpServer({ name, version: "0.0.1" });
+  const server = new McpServer({ name, version: package_default.version });
   installToolLogging(server, name, config2);
   const context = { server, files, config: config2, tokens };
   register(context);
@@ -21783,8 +21831,8 @@ var guard = (fn) => async (args) => {
   }
 };
 
-// src/tools-hybridflow.ts
-var HANDLE = external_exports.string().describe("Board slug or id from board_list/board_create.");
+// src/hybridflow/schemas.ts
+var HANDLE = external_exports.string().trim().min(1).describe("Board slug or id from board_list/board_create.");
 var CARD_ID = external_exports.string().describe("Card id from board_get.");
 var WORKFLOW_ID = external_exports.string().describe("Workflow id from board_get.");
 var AGENT_ID = external_exports.string().describe("Managed agent id from agent_list.");
@@ -21813,28 +21861,28 @@ var TYPE = external_exports.enum([
   "value",
   "role"
 ]).describe("Card type. See hybridflow references/cards.md.");
-var VALUE_REFERENCE = external_exports.string().regex(/\{\{\s*(?:(?:input|board|workflow|context)(?:\.[^{}\s]+)?|boardFolder|workflowFolder|role\.[A-Za-z0-9_-]+)\s*\}\}/);
+var VALUE_REFERENCE = external_exports.string().regex(
+  /\{\{\s*(?:(?:input|board|workflow|context)(?:\.[^{}\s]+)?|boardFolder|workflowFolder|role\.[A-Za-z0-9_-]+)\s*\}\}/
+);
 var NOTE = external_exports.string().describe("Note card Markdown. Use {{context.field}} or {{role.ID}}.");
 var VALUE = external_exports.unknown().describe("Value card JSON payload.");
 var VALUE_TYPE = external_exports.string().describe('Value type: empty, "json-schema", or a same-board schema value id.');
 var ROLE_ID = external_exports.string().describe("Board-local Role ID for {{role.ID}}. Letters A\u2013Z, digits, underscores and hyphens. Empty clears.");
 var PEOPLE = external_exports.array(external_exports.string()).describe("People on a Role card, one plain-text line per entry. Whole replacement.");
-var OUTPUT_TYPE = external_exports.string().describe("Task schema id from board_schema_values; empty removes the schema. See hybridflow references/structured-data.md.");
+var OUTPUT_TYPE = external_exports.string().describe(
+  "Task schema id from board_schema_values; empty removes the schema. See hybridflow references/structured-data.md."
+);
 var TAGS = external_exports.array(external_exports.string()).describe("Tag words; whole replacement.");
-var BODY = external_exports.string().describe("Task description. Use {{context.field}} to read shared values and currentWokflow.field fences to stage assignments. See hybridflow references/structured-data.md.");
-var CRITERIA = external_exports.array(external_exports.object({
-  id: external_exports.string().optional().describe("Criterion id; minted if omitted."),
-  text: external_exports.string().describe("Success criterion.")
-}).strict()).describe("Success criteria; whole replacement.");
-var COMPLEXITY = external_exports.union([
-  external_exports.literal(1),
-  external_exports.literal(2),
-  external_exports.literal(3),
-  external_exports.literal(5),
-  external_exports.literal(8),
-  external_exports.literal(13),
-  external_exports.literal(21)
-]).describe("Optional work estimate.");
+var BODY = external_exports.string().describe(
+  "Task description. Use {{context.field}} to read shared values and currentWorkflow.field fences to stage assignments. See hybridflow references/structured-data.md."
+);
+var CRITERIA = external_exports.array(
+  external_exports.object({
+    id: external_exports.string().optional().describe("Criterion id; minted if omitted."),
+    text: external_exports.string().describe("Success criterion.")
+  }).strict()
+).describe("Success criteria; whole replacement.");
+var COMPLEXITY = external_exports.union([external_exports.literal(1), external_exports.literal(2), external_exports.literal(3), external_exports.literal(5), external_exports.literal(8), external_exports.literal(13), external_exports.literal(21)]).describe("Optional work estimate.");
 var SETTINGS = external_exports.object({
   agent: external_exports.string().optional().describe("Managed agent id from agent_list."),
   effort: external_exports.string().optional().describe("Effort supported by the selected harness."),
@@ -21851,9 +21899,13 @@ var COMMIT_ID = external_exports.string().describe("Bitbucket Git hash, workspac
 var COMMIT_STATUS = external_exports.union([external_exports.enum(["INPROGRESS", "SUCCESSFUL", "FAILED", "STOPPED", ""]), VALUE_REFERENCE]).describe("Bitbucket commit build status to wait for, or value reference. Empty clears.");
 var MAX_PASSES = external_exports.number().int().min(0).max(2147483647).describe("Number of first-branch passes for a limiter. Changing it refills the counter.");
 var SPOT = external_exports.object({
-  x: external_exports.number().int().min(0).describe("Canvas x in pixels."),
-  y: external_exports.number().int().min(0).describe("Canvas y in pixels.")
+  x: external_exports.number().int().min(0).max(2147483647).describe("Canvas x in pixels."),
+  y: external_exports.number().int().min(0).max(2147483647).describe("Canvas y in pixels.")
 }).strict().describe("Position; omit for editor placement.");
+var SIZE = external_exports.object({
+  w: external_exports.number().int().positive().max(2147483647),
+  h: external_exports.number().int().nonnegative().max(2147483647).optional()
+}).strict().describe("Canvas pixels. Omit h for natural height.");
 var STATUS = external_exports.enum(["draft", "ready", "todo", "blocked", "running", "waiting-refresh", "interrupted", "done", "error"]).describe("Work state; ready offers Play. Never manufacture running or waiting-refresh.");
 var ON_SUCCESS = external_exports.object({
   flowNode: external_exports.string().optional().describe("Single successor card id; empty unlinks."),
@@ -21861,10 +21913,14 @@ var ON_SUCCESS = external_exports.object({
   mode: external_exports.enum(["end", "continue"]).optional().describe("AI conversation handover; default end."),
   compact: external_exports.boolean().optional().describe("Compact the AI conversation after success.")
 }).strict().describe("Whole replacement; preserve other options. See hybridflow references/chains.md.");
-var ROUTES = external_exports.array(external_exports.object({
-  condition: external_exports.string().describe("CEL condition returning a boolean. Read input, currentWorkflow and role.ID."),
-  flowNode: external_exports.string().describe("Successor card id from onSuccess.flowNodes.")
-}).strict()).describe("Exclusive gateway routes. First true condition wins. Replaces the whole ordered list.");
+var ROUTES = external_exports.array(
+  external_exports.object({
+    condition: external_exports.string().describe(
+      "CEL condition returning a boolean. Read input, board, workflow, context and role.ID."
+    ),
+    flowNode: external_exports.string().describe("Successor card id from onSuccess.flowNodes.")
+  }).strict()
+).describe("Exclusive gateway routes. First true condition wins. Replaces the whole ordered list.");
 var IF_MATCH = external_exports.number().int().optional().describe("Revision from the read; send for derived writes. On 409, read again.");
 var CARD_FIELDS = {
   title: external_exports.string().optional().describe("Card name; AI prompt fallback if body is empty."),
@@ -21874,6 +21930,7 @@ var CARD_FIELDS = {
   value: VALUE.optional(),
   valueType: VALUE_TYPE.optional(),
   roleId: ROLE_ID.optional(),
+  roleKind: external_exports.enum(["human", "agent"]).optional(),
   people: PEOPLE.optional(),
   description: external_exports.string().optional().describe("Short plain-text description of a Role card. An empty string clears it."),
   outputType: OUTPUT_TYPE.optional(),
@@ -21890,17 +21947,906 @@ var CARD_FIELDS = {
   commitStatus: COMMIT_STATUS.optional(),
   maxPasses: MAX_PASSES.optional(),
   spot: SPOT.optional(),
+  size: SIZE.optional(),
   status: STATUS.optional(),
   archived: external_exports.boolean().optional().describe("Hide or restore the card."),
   onSuccess: ON_SUCCESS.optional(),
   routes: ROUTES.optional(),
   workflow: external_exports.string().optional().describe("Workflow group id on this board. Members share workflow values. Empty ungroups.")
 };
+
+// src/hybridflow/graph.ts
+import { randomUUID } from "crypto";
+function successors(node) {
+  return node.onSuccess?.flowNodes ?? (node.onSuccess?.flowNode ? [node.onSuccess.flowNode] : []);
+}
+function authorCards(cards) {
+  const keys = /* @__PURE__ */ new Map();
+  for (const { key, id } of cards) {
+    if (!key) continue;
+    if (keys.has(key)) throw new Error(`Duplicate batch key "${key}".`);
+    keys.set(key, id ?? randomUUID());
+  }
+  const resolve2 = (ref) => {
+    if (!ref.startsWith("@")) return ref;
+    const found = keys.get(ref.slice(1));
+    if (!found) throw new Error(`Unknown batch reference "${ref}".`);
+    return found;
+  };
+  const nodes = cards.map(({ key, ...node }) => {
+    if (key) node.id = keys.get(key);
+    const link = node.onSuccess;
+    if (link) {
+      node.onSuccess = { ...link };
+      if (link.flowNode) node.onSuccess.flowNode = resolve2(link.flowNode);
+      if (link.flowNodes) node.onSuccess.flowNodes = link.flowNodes.map(resolve2);
+    }
+    if (node.routes) node.routes = node.routes.map((r) => ({ ...r, flowNode: resolve2(r.flowNode) }));
+    if (node.outputType) node.outputType = resolve2(node.outputType);
+    if (node.valueType) node.valueType = resolve2(node.valueType);
+    validateCard(node);
+    return node;
+  });
+  return { nodes, keys: Object.fromEntries(keys) };
+}
+function validateCard(node) {
+  const type = node.type;
+  const label = node.title || node.id || type;
+  const fail = (why) => {
+    throw new Error(`${label} (${type}): ${why}`);
+  };
+  const branches = node.onSuccess?.flowNodes ?? [];
+  const splits = ["gateway", "exclusive-gateway", "limiter"].includes(type);
+  if (node.onSuccess?.flowNode && splits) fail("Use onSuccess.flowNodes for ordered branches.");
+  if (branches.length && !splits) fail("This type takes a single onSuccess.flowNode.");
+  if (["shutdown", "note", "role", "value"].includes(type) && node.onSuccess?.flowNode)
+    fail("This type cannot have successors.");
+  if (type === "limiter" && branches.length > 2) fail("A limiter accepts two branches.");
+  if (node.routes?.length && type !== "exclusive-gateway") fail("Only an exclusive gateway accepts routes.");
+  if (node.routes?.some((r) => !branches.includes(r.flowNode)))
+    fail("Each route must target a linked successor.");
+  if (node.at && node.duration) fail("Choose one scheduler time or duration.");
+  if (node.multiPartTemplate && type !== "ai" && type !== "human")
+    fail("Only tasks have description templates.");
+}
+
+// src/hybridflow/instantiate.ts
+import { createHash } from "crypto";
+
+// ../../reference/kiao-worker/dist/template-lang.js
+var ENUM_TYPE = "enum";
+var kiaoFieldOf = (obj, field) => {
+  if (field === "object") return void 0;
+  const direct = obj[field];
+  if (direct !== void 0) return typeof direct === "object" ? void 0 : direct;
+  const nested = obj.object;
+  if (nested !== void 0 && typeof nested === "object") return nested[field];
+  return void 0;
+};
+var EXPRESSION = /(\\)?\$\{(.*?)\}/g;
+var extractKbElExpr = (text) => Array.from(text.matchAll(EXPRESSION)).flatMap(([, escaped, expression]) => !escaped && kbElExprParse(expression).key.trim() ? [expression] : []);
+var hasKbElEscape = (text) => Array.from(text.matchAll(EXPRESSION)).some(([, escaped]) => !!escaped);
+var isInlineEnum = (typeSpec) => {
+  return typeSpec.includes("|") && typeSpec.includes('"');
+};
+var parseInlineEnum = (typeSpec) => {
+  const matches = typeSpec.match(/"([^"]*)"/g);
+  return matches ? matches.map((m) => m.slice(1, -1)) : [];
+};
+var kbElExprParse = (kbElExpr) => {
+  const eqIndex = kbElExpr.lastIndexOf("=");
+  let mainPart;
+  let defaultValue;
+  if (eqIndex !== -1) {
+    mainPart = kbElExpr.slice(0, eqIndex);
+    defaultValue = kbElExpr.slice(eqIndex + 1);
+  } else {
+    mainPart = kbElExpr;
+    defaultValue = void 0;
+  }
+  const colonIndex = mainPart.indexOf(":");
+  let key;
+  let typeSpec;
+  if (colonIndex !== -1) {
+    key = mainPart.slice(0, colonIndex);
+    typeSpec = mainPart.slice(colonIndex + 1);
+  } else {
+    key = mainPart;
+    typeSpec = void 0;
+  }
+  let type;
+  let field = "value";
+  let enumValues;
+  if (typeSpec) {
+    if (isInlineEnum(typeSpec)) {
+      enumValues = parseInlineEnum(typeSpec);
+      type = ENUM_TYPE;
+    } else {
+      const dotIndex = typeSpec.indexOf(".");
+      if (dotIndex !== -1) {
+        type = typeSpec.slice(0, dotIndex);
+        field = typeSpec.slice(dotIndex + 1);
+      } else {
+        type = typeSpec;
+      }
+    }
+  }
+  return { key, type, field, defaultValue, enumValues, raw: kbElExpr };
+};
+var kbElInstantiateText = (heap, text, unresolved) => {
+  const expanding = /* @__PURE__ */ new Set();
+  const expand = (source) => source.replace(EXPRESSION, (match, escaped, expression) => {
+    if (escaped) return match.slice(1);
+    const { key, field } = kbElExprParse(expression);
+    if (!key.trim()) return match;
+    const object3 = Object.prototype.hasOwnProperty.call(heap, key) ? heap[key] : void 0;
+    const value = object3 && kiaoFieldOf(object3, field || "value");
+    if (typeof value !== "string" || expanding.has(expression)) {
+      unresolved?.(expression);
+      return match;
+    }
+    expanding.add(expression);
+    const result = expand(value);
+    expanding.delete(expression);
+    return result;
+  });
+  return expand(text);
+};
+function titleToId(title) {
+  const trimmed = title.trim();
+  if (!trimmed.includes(" ")) {
+    return trimmed.charAt(0).toLowerCase() + trimmed.slice(1);
+  }
+  const words = trimmed.split(/\s+/);
+  return words.map((w, i) => i === 0 ? w.toLowerCase() : w.charAt(0).toUpperCase() + w.slice(1).toLowerCase()).join("");
+}
+var CODE_FENCE_REGEX = /^(`{3,})[^`\r\n]*\r?\n([\s\S]*?)\r?\n\1`*[ \t]*$/;
+function unwrapCodeFence(body) {
+  const match = body.match(CODE_FENCE_REGEX);
+  return match ? match[2] : body;
+}
+function buildFenceRanges(text) {
+  const ranges = [];
+  const fenceRegex = /^(`{3,})([^`\r\n]*)$/gm;
+  let open;
+  for (const match of text.matchAll(fenceRegex)) {
+    if (!open) {
+      open = match;
+    } else if (match[1].length >= open[1].length && !match[2].trim()) {
+      ranges.push([open.index, match.index + match[0].length]);
+      open = void 0;
+    }
+  }
+  return ranges;
+}
+function isInsideFence(index, ranges) {
+  for (const [start, end] of ranges) {
+    if (index >= start && index < end) return true;
+    if (index < start) break;
+  }
+  return false;
+}
+function findSections(text) {
+  const fenceRanges = buildFenceRanges(text);
+  const regex = /^(#{1,3})[ \t]+(.*)$/gm;
+  const sections = [];
+  let match;
+  while ((match = regex.exec(text)) !== null) {
+    if (isInsideFence(match.index, fenceRanges)) continue;
+    sections.push({
+      level: match[1].length,
+      title: match[2].trim(),
+      startIndex: match.index,
+      endIndex: regex.lastIndex
+    });
+  }
+  return sections;
+}
+function extractBody(text, section, sections, sectionIndex) {
+  let contentEnd = text.length;
+  for (let j = sectionIndex + 1; j < sections.length; j++) {
+    if (sections[j].level <= section.level) {
+      contentEnd = sections[j].startIndex;
+      break;
+    }
+  }
+  return unwrapCodeFence(text.substring(section.endIndex, contentEnd).trim());
+}
+function parseTempMd(text, { fallbackToRoot = false } = {}) {
+  const sections = findSections(text);
+  const name = sections.find((section) => section.level === 1)?.title;
+  let root;
+  const subTemplates = [];
+  for (let i = 0; i < sections.length; i++) {
+    const sec = sections[i];
+    if (sec.level !== 2) continue;
+    const variants = {};
+    for (let j = i + 1; j < sections.length; j++) {
+      if (sections[j].level <= 2) break;
+      if (sections[j].level === 3) {
+        variants[sections[j].title] = extractBody(text, sections[j], sections, j);
+      }
+    }
+    if (sec.title.toLowerCase() === "root") {
+      root = variants["textTemplate"];
+    } else {
+      const id = titleToId(sec.title);
+      const template = {
+        id,
+        textTemplate: variants["textTemplate"] ?? ""
+      };
+      if ("defaultText" in variants) {
+        template.defaultText = variants["defaultText"];
+      }
+      subTemplates.push(template);
+    }
+  }
+  if (fallbackToRoot && root === void 0) {
+    return { rootTemplate: { id: "root", textTemplate: text }, subTemplates: [] };
+  }
+  return {
+    ...name ? { name } : {},
+    rootTemplate: { id: "root", textTemplate: root ?? "" },
+    subTemplates
+  };
+}
+var collectRenderNodes = (textTemplate, templateCollection, enabledMap, seenKeys, sourceTemplateId, onField) => {
+  const tokens = extractKbElExpr(textTemplate);
+  const nodes = [];
+  for (const token of tokens) {
+    const { key } = kbElExprParse(token);
+    const subTemplate = templateCollection.subTemplates.find((t) => t.id === key);
+    if (!subTemplate) onField?.(key, token);
+    if (seenKeys.has(key)) continue;
+    seenKeys.add(key);
+    if (subTemplate) {
+      const hasDefault = subTemplate.defaultText !== void 0 && subTemplate.defaultText !== null;
+      const isEnabled = !hasDefault || enabledMap[key] === true;
+      const children = collectRenderNodes(
+        isEnabled ? subTemplate.textTemplate : subTemplate.defaultText ?? "",
+        templateCollection,
+        enabledMap,
+        seenKeys,
+        sourceTemplateId,
+        onField
+      );
+      nodes.push({
+        type: "group",
+        key,
+        token,
+        isEnabled,
+        hasDefault,
+        children,
+        sourceTemplateId
+      });
+    } else {
+      nodes.push({
+        type: "field",
+        key,
+        token,
+        sourceTemplateId
+      });
+    }
+  }
+  return nodes;
+};
+var instantiateTemplate = (heap, templateCollection, enabledMap, unresolved) => {
+  const mergedHeap = Object.assign(/* @__PURE__ */ Object.create(null), heap);
+  templateCollection.subTemplates.forEach((sub) => {
+    const hasDefault = sub.defaultText !== void 0 && sub.defaultText !== null;
+    const isEnabled = !hasDefault || enabledMap[sub.id] === true;
+    let value;
+    if (isEnabled) {
+      value = sub.textTemplate;
+    } else {
+      value = sub.defaultText || "";
+    }
+    mergedHeap[sub.id] = {
+      type: "temp",
+      value
+    };
+  });
+  return kbElInstantiateText(mergedHeap, templateCollection.rootTemplate.textTemplate, unresolved);
+};
+var clipObject = (value) => value && typeof value === "object" && !Array.isArray(value) ? value : null;
+var flowNodeBodyTemplate = (body, multiPart) => {
+  if (!multiPart) {
+    return { rootTemplate: { id: "root", textTemplate: body }, subTemplates: [] };
+  }
+  const { rootTemplate, subTemplates } = parseTempMd(body, { fallbackToRoot: true });
+  return { rootTemplate, subTemplates };
+};
+var TITLE = { path: ["title"], label: "Title" };
+var TAGS2 = { path: ["tags", "*"], label: "Tag" };
+var WORKFLOW_NAME = { path: ["name"], label: "Workflow name" };
+var WORKFLOW_FIELDS = [
+  WORKFLOW_NAME,
+  { path: ["workflowFolder"], label: "Workflow folder" },
+  { path: ["files", "*"], label: "Workflow file" }
+];
+var TASK_FIELDS = [
+  { path: ["body"], label: "Description", kind: "description" },
+  { path: ["criteria", "*", "text"], label: "Success criterion" },
+  { path: ["settings", "folder"], label: "Task folder" }
+];
+var NODE_FIELDS = {
+  ai: TASK_FIELDS,
+  human: TASK_FIELDS,
+  note: [{ path: ["note"], label: "Note", kind: "markdown" }],
+  role: [
+    { path: ["description"], label: "Description" },
+    { path: ["people", "*"], label: "Person" }
+  ]
+};
+var textAt = (source, [key, ...rest]) => {
+  const entry = (value, write) => rest.length ? textAt(value, rest) : typeof value === "string" ? [{ value, write }] : [];
+  if (key === "*") {
+    return Array.isArray(source) ? source.flatMap(
+      (value, index) => entry(value, (replacement) => {
+        source[index] = replacement;
+      })
+    ) : [];
+  }
+  const record2 = clipObject(source);
+  return record2 ? entry(record2[key], (replacement) => {
+    record2[key] = replacement;
+  }) : [];
+};
+var prepareClipboardTemplates = (source, typeOf) => {
+  const clip = structuredClone(source);
+  const groups = [];
+  const writes = /* @__PURE__ */ new Map();
+  let needsForm = false;
+  const addGroup = (id, title, record2, specs, titleSpec) => {
+    const group = { id, title, fields: [] };
+    for (const spec of specs) {
+      const multiPart = spec.kind === "description" && record2.multiPartTemplate === true;
+      const targets = textAt(record2, spec.path);
+      if (multiPart && record2.body == null) {
+        targets.push({
+          value: "",
+          write: (body) => {
+            record2.body = body;
+          }
+        });
+      }
+      for (const { value, write } of targets) {
+        const hasVariables = extractKbElExpr(value).length > 0;
+        if (!multiPart && !hasVariables && !hasKbElEscape(value)) continue;
+        needsForm ||= multiPart || hasVariables;
+        const fieldId = `${id}-${group.fields.length}`;
+        if (spec === titleSpec) group.titleField = fieldId;
+        group.fields.push({
+          id: fieldId,
+          label: spec.label,
+          markdown: spec.kind !== void 0,
+          template: flowNodeBodyTemplate(value, multiPart)
+        });
+        writes.set(fieldId, (text) => {
+          write(text);
+          if (multiPart) record2.multiPartTemplate = false;
+        });
+      }
+    }
+    groups.push(group);
+  };
+  const addNode = (value, index) => {
+    const node = clipObject(value);
+    if (!node) return;
+    const type = typeOf(node);
+    const title = type === "note" ? "Note" : typeof node.title === "string" ? node.title : "";
+    addGroup(
+      `node-${index}`,
+      title,
+      node,
+      [
+        ...type === "note" ? [] : [TITLE],
+        ...["note", "role", "value"].includes(type) ? [] : [TAGS2],
+        ...NODE_FIELDS[type] ?? []
+      ],
+      TITLE
+    );
+  };
+  if (clip.kind === "board") {
+    addGroup(
+      "board",
+      String(clip.board.name ?? ""),
+      clip.board,
+      [
+        WORKFLOW_NAME,
+        { path: ["boardFolder"], label: "Board folder" },
+        { path: ["files", "*"], label: "Board file" }
+      ],
+      WORKFLOW_NAME
+    );
+    clip.workflows.forEach(
+      (w, i) => addGroup(`workflow-${i}`, String(w.name ?? ""), w, WORKFLOW_FIELDS, WORKFLOW_NAME)
+    );
+    clip.flowNodes.forEach(addNode);
+  } else if (clip.kind === "workflow") {
+    const workflow = clipObject(clip.clipboard.workflow);
+    if (workflow) {
+      const name = typeof workflow.name === "string" ? workflow.name : "";
+      addGroup("workflow", name || "Untitled workflow", workflow, WORKFLOW_FIELDS, WORKFLOW_NAME);
+    }
+    if (Array.isArray(clip.clipboard.flowNodes)) clip.clipboard.flowNodes.forEach(addNode);
+  } else {
+    clip.flowNodes.forEach(addNode);
+  }
+  return {
+    groups,
+    needsForm,
+    apply: (values) => {
+      for (const [id, write] of writes) write(values[id]);
+      return clip;
+    }
+  };
+};
+
+// src/hybridflow/instantiate.ts
+function copyFields({
+  chat,
+  run,
+  output,
+  revision,
+  createdAt,
+  updatedAt,
+  remainingPasses,
+  completion,
+  ...fields
+}) {
+  return fields;
+}
+function selectCards(nodes, ids, follow) {
+  const byId = new Map(nodes.map((node) => [node.id, node]));
+  const selected = new Set(ids);
+  for (const id of selected) {
+    const node = byId.get(id);
+    if (!node) throw new Error(`Card ${id} is missing from the source board.`);
+    if (follow) for (const next of successors(node)) selected.add(next);
+  }
+  return nodes.filter((node) => selected.has(node.id)).map(copyFields);
+}
+async function sourceClip(api, options) {
+  const { source, workflow, cards, chain, name, setValues, destinationWorkflow, destination, spot } = options;
+  if ([workflow, cards, chain].filter(Boolean).length > 1)
+    throw new Error("Select one workflow, cards, or chain.");
+  if (workflow || cards || chain) {
+    if (destinationWorkflow && workflow)
+      throw new Error("A copied workflow becomes a new group on the destination board.");
+    if ((name || setValues) && !workflow) throw new Error("name and setValues apply to a board or workflow.");
+  } else if (destination || destinationWorkflow || spot) {
+    throw new Error(
+      "For a whole board, supply a new name. To place a copy on an existing board, select workflow, cards or chain."
+    );
+  }
+  if (workflow) {
+    const clipboard = await api.copyWorkflow(source, workflow);
+    return {
+      kind: "workflow",
+      clipboard: {
+        ...clipboard,
+        workflow: {
+          ...clipboard.workflow,
+          name: name ?? clipboard.workflow.name,
+          values: { ...clipboard.workflow.values, ...setValues }
+        }
+      }
+    };
+  }
+  const { board, workflows, flowNodes } = await api.getBoard(source);
+  if (cards || chain) {
+    const selected = selectCards(flowNodes, cards ?? [chain], !!chain);
+    return { kind: "nodes", flowNodes: selected };
+  }
+  return {
+    kind: "board",
+    board: {
+      name: name ?? board.name,
+      boardFolder: board.boardFolder,
+      files: board.files,
+      folderId: board.folderId,
+      values: { ...board.values, ...setValues }
+    },
+    workflows: workflows.map(({ id, name: name2, files, values, workflowFolder }) => ({
+      id,
+      name: name2,
+      files,
+      values,
+      workflowFolder
+    })),
+    flowNodes: flowNodes.map(copyFields)
+  };
+}
+function renderClip(clip, { answers = {}, sections = {} }) {
+  const prepared = prepareClipboardTemplates(clip, (node) => String(node.type ?? "human"));
+  const heap = /* @__PURE__ */ Object.create(null);
+  for (const [key, answer] of Object.entries(answers)) {
+    heap[key] = typeof answer === "string" ? { type: "text", value: answer } : answer;
+  }
+  const bindings = /* @__PURE__ */ new Map();
+  const options = [];
+  const fields = prepared.groups.flatMap(
+    (group) => group.fields.map((field) => {
+      const choices = field.template.subTemplates.filter((s) => s.defaultText != null).map((s) => s.id);
+      if (choices.length) options.push({ field: field.id, group: group.title, label: field.label, choices });
+      const chosen = Object.hasOwn(sections, field.id) ? sections[field.id] : [];
+      for (const key of chosen)
+        if (!choices.includes(key)) throw new Error(`Unknown optional section ${key} in ${field.id}.`);
+      const enabled = Object.fromEntries(chosen.map((key) => [key, true]));
+      collectRenderNodes(
+        field.template.rootTemplate.textTemplate,
+        field.template,
+        enabled,
+        /* @__PURE__ */ new Set(),
+        void 0,
+        (key, token) => {
+          const expressions = bindings.get(key) ?? /* @__PURE__ */ new Set();
+          expressions.add(token);
+          bindings.set(key, expressions);
+        }
+      );
+      return { ...field, enabled };
+    })
+  );
+  for (const key of Object.keys(sections))
+    if (!fields.some((f) => f.id === key)) throw new Error(`Unknown section field ${key}.`);
+  for (const [key, expressions] of bindings) {
+    for (const token of expressions) {
+      const { field, defaultValue, enumValues } = kbElExprParse(token);
+      const fallback = defaultValue ?? enumValues?.[0];
+      if (!Object.hasOwn(answers, key) && fallback !== void 0) {
+        const entry = heap[key] ??= { type: "text", value: "" };
+        if (field === "value") entry.value = fallback;
+        else entry.object = { ...entry.object, [field]: fallback };
+      }
+      if (enumValues && heap[key] && !enumValues.includes(heap[key].value))
+        throw new Error(`Answer ${key} must be one of ${enumValues.join(", ")}.`);
+    }
+  }
+  const unresolved = /* @__PURE__ */ new Set();
+  const result = Object.fromEntries(
+    fields.map((f) => [f.id, instantiateTemplate(heap, f.template, f.enabled, (x) => unresolved.add(x))])
+  );
+  return {
+    filled: prepared.apply(result),
+    variables: [...bindings.values()].flatMap((tokens) => [...tokens]),
+    sections: options,
+    missing: [...unresolved],
+    rendered: result
+  };
+}
+async function instantiate(api, args) {
+  if (!args.preview && !args.workflow && !args.chain && !args.cards && !args.name?.trim())
+    throw new Error("A whole-board instance needs a new unique name.");
+  const clip = await sourceClip(api, args);
+  const fingerprint = createHash("sha256").update(JSON.stringify(clip)).digest("hex");
+  if (args.ifSource && args.ifSource !== fingerprint)
+    throw new Error("Source configuration changed. Preview again before applying.");
+  const { filled, rendered, ...report } = renderClip(clip, args);
+  if (args.preview) return { fingerprint, ...report, rendered: args.includeRendered ? rendered : void 0 };
+  if (report.missing.length)
+    throw new Error(
+      `Unresolved template expressions: ${report.missing.join(", ")}. Supply answers or preview the active sections.`
+    );
+  const destination = args.destination ?? args.source;
+  if (filled.kind === "board") {
+    const { board, workflows, flowNodes: flowNodes2 } = await api.operations.pasteBoard({
+      board: filled.board,
+      workflows: filled.workflows,
+      flowNodes: filled.flowNodes
+    });
+    return {
+      board: board.slug,
+      id: board.id,
+      workflows: workflows.map((w) => ({ id: w.id, name: w.name })),
+      cards: flowNodes2.map(identity)
+    };
+  }
+  if (filled.kind === "workflow") {
+    const { workflow, flowNodes: flowNodes2 } = await api.pasteWorkflow(destination, filled.clipboard, args.spot);
+    return { board: destination, workflow: workflow.id, cards: flowNodes2.map(identity) };
+  }
+  const { flowNodes } = await api.operations.pasteCards(
+    destination,
+    filled.flowNodes,
+    args.destinationWorkflow,
+    args.spot
+  );
+  return { board: destination, cards: flowNodes.map(identity) };
+}
+var identity = ({ id, title }) => ({ id, title });
+
+// src/hybridflow/layout.ts
+function outline({ board, cursor, workflows, flowNodes }) {
+  return {
+    board: { id: board.id, name: board.name, slug: board.slug, revision: board.revision },
+    cursor,
+    workflows: workflows.map(({ id, name, revision }) => ({ id, name, revision })),
+    cards: flowNodes.map((n) => ({
+      id: n.id,
+      title: n.title,
+      type: n.type,
+      status: n.status,
+      revision: n.revision,
+      workflow: n.workflow,
+      next: n.onSuccess?.flowNodes ?? n.onSuccess?.flowNode,
+      archived: n.archived || void 0,
+      spot: n.spot,
+      size: n.size
+    }))
+  };
+}
+var width = (n) => Math.max(221, n.size?.w ?? 0);
+var height = (n) => Math.max(134, n.size?.h ?? 0);
+function arrange({ flowNodes, workflows }, workflow) {
+  if (workflow && !workflows.some((w) => w.id === workflow))
+    throw new Error("Workflow is missing from this board.");
+  const visible = flowNodes.filter((n) => !n.archived);
+  const nodes = workflow ? visible.filter((n) => n.workflow === workflow) : visible;
+  const byId = new Map(nodes.map((n) => [n.id, n]));
+  const incoming = new Map(nodes.map((n) => [n.id, 0]));
+  const rank = /* @__PURE__ */ new Map();
+  for (const n of nodes)
+    for (const id of successors(n)) {
+      if (byId.has(id)) incoming.set(id, incoming.get(id) + 1);
+    }
+  const queue = nodes.filter((n) => incoming.get(n.id) === 0);
+  for (const n of queue) {
+    for (const id of successors(n)) {
+      if (!byId.has(id)) continue;
+      rank.set(id, Math.max(rank.get(id) ?? 0, (rank.get(n.id) ?? 0) + 1));
+      incoming.set(id, incoming.get(id) - 1);
+      if (!incoming.get(id)) queue.push(byId.get(id));
+    }
+  }
+  const columns = [];
+  const groups = /* @__PURE__ */ new Map();
+  for (const n of nodes) {
+    const col = rank.get(n.id) ?? 0;
+    columns[col] = Math.max(columns[col] ?? 0, width(n));
+    const group = n.workflow ?? "";
+    if (!groups.has(group)) groups.set(group, []);
+    groups.get(group).push(n);
+  }
+  let x = 48;
+  const left = columns.map((w) => {
+    const here = x;
+    x += w + 72;
+    return here;
+  });
+  let top = 48;
+  if (workflow)
+    for (const n of visible) {
+      if (n.workflow !== workflow && n.spot) top = Math.max(top, n.spot.y + height(n) + 96);
+    }
+  const moves = [];
+  for (const lane of groups.values()) {
+    const bottom = /* @__PURE__ */ new Map();
+    let last = top;
+    for (const n of lane) {
+      const col = rank.get(n.id) ?? 0;
+      const spot = { x: left[col], y: bottom.get(col) ?? top };
+      bottom.set(col, spot.y + height(n) + 56);
+      last = Math.max(last, spot.y + height(n));
+      if (n.spot?.x !== spot.x || n.spot?.y !== spot.y) moves.push({ id: n.id, ifMatch: n.revision, spot });
+    }
+    top = last + 96;
+  }
+  return moves;
+}
+
+// src/hybridflow/operator-tools.ts
+var ID = external_exports.string().trim().min(1);
+var LIMIT = external_exports.number().int().min(1).max(100).optional();
+var OFFSET = external_exports.number().int().nonnegative().optional();
+var ANSWER = external_exports.union([
+  external_exports.string(),
+  external_exports.object({
+    type: external_exports.string(),
+    value: external_exports.string(),
+    object: external_exports.record(external_exports.union([external_exports.string(), external_exports.number(), external_exports.boolean()])).optional()
+  }).strict()
+]);
+function registerOperatorTools(server, api) {
+  server.registerTool(
+    "hybridflow_search",
+    {
+      description: "Find boards, workflows and cards by name, id or task text. Filter by board, type, status or exact tag. Follow nextOffset.",
+      inputSchema: {
+        query: external_exports.string().optional(),
+        kind: external_exports.enum(["board", "workflow", "card"]).optional(),
+        board: HANDLE.optional(),
+        type: TYPE.optional(),
+        status: STATUS.optional(),
+        tag: external_exports.string().optional(),
+        archived: external_exports.boolean().optional(),
+        limit: LIMIT,
+        offset: OFFSET
+      }
+    },
+    guard(async (args) => ok(await api.operations.search(args)))
+  );
+  server.registerTool(
+    "board_folders",
+    {
+      description: "List, create, rename or delete classification folders. Use board_patch.folderId to file a board.",
+      inputSchema: {
+        action: external_exports.enum(["list", "create", "rename", "delete"]),
+        id: ID.optional(),
+        name: ID.optional()
+      }
+    },
+    guard(async ({ action, id, name }) => ok(await api.operations.folders(action, id, name)))
+  );
+  server.registerTool(
+    "board_instantiate",
+    {
+      description: "Instantiate a source board (new name), workflow, selected cards or reachable chain. Preview discovers variables and per-field optional sections. See references/reuse/templates.md.",
+      inputSchema: {
+        source: HANDLE,
+        workflow: ID.optional(),
+        cards: external_exports.array(ID).nonempty().optional(),
+        chain: ID.optional(),
+        destination: HANDLE.optional().describe(
+          "Existing board for a workflow or cards. Defaults to source."
+        ),
+        destinationWorkflow: ID.optional(),
+        name: ID.optional(),
+        setValues: GROUP_VALUES,
+        spot: SPOT.optional(),
+        answers: external_exports.record(ANSWER).optional(),
+        sections: external_exports.record(external_exports.array(ID)).optional(),
+        preview: external_exports.boolean().optional(),
+        includeRendered: external_exports.boolean().optional().describe("Include filled template text in a preview."),
+        ifSource: ID.optional().describe("Fingerprint returned by preview.")
+      }
+    },
+    guard(async (args) => ok(await instantiate(api, args)))
+  );
+  server.registerTool(
+    "board_layout",
+    {
+      description: "Plan or apply a left-to-right layout with separate workflow lanes. Apply accepts manual or previewed moves with card revisions. One stale card rejects the entire batch.",
+      inputSchema: {
+        action: external_exports.enum(["plan", "apply"]),
+        handle: HANDLE,
+        workflow: ID.optional(),
+        moves: external_exports.array(
+          external_exports.object({
+            id: ID,
+            ifMatch: external_exports.number().int().positive(),
+            spot: SPOT,
+            size: SIZE.optional()
+          }).strict()
+        ).optional()
+      }
+    },
+    guard(async ({ action, handle, workflow, moves }) => {
+      if (moves && (workflow || action === "plan"))
+        throw new Error("Use moves with apply. A workflow filter applies to automatic layout.");
+      const positions = moves ?? arrange(await api.getBoard(handle), workflow);
+      if (action === "plan") return ok({ moves: positions });
+      return ok(positions.length ? await api.operations.place(handle, positions) : { placed: 0 });
+    })
+  );
+  server.registerTool(
+    "board_check_card",
+    {
+      description: "Check runner configuration without playing. Compile CEL routes, render requested texts against nested context, optionally select a route with sample input.",
+      inputSchema: {
+        handle: HANDLE,
+        id: CARD_ID,
+        text: external_exports.array(external_exports.string()).optional(),
+        input: external_exports.unknown().optional(),
+        output: external_exports.unknown().optional().describe("Sample to validate against the task output schema."),
+        evaluateRoutes: external_exports.boolean().optional()
+      }
+    },
+    guard(async ({ handle, id, ...request }) => ok(await api.operations.checkCard(handle, id, request)))
+  );
+  server.registerTool(
+    "board_submit_human",
+    {
+      description: "Save a supplied Human response as done, validating its output schema. Returns the successor for explicit handoff.",
+      inputSchema: {
+        handle: HANDLE,
+        id: CARD_ID,
+        output: external_exports.unknown(),
+        ifMatch: external_exports.number().int().positive().optional()
+      }
+    },
+    guard(
+      async ({ handle, id, output, ifMatch }) => ok(await api.operations.submitHuman(handle, id, output, ifMatch))
+    )
+  );
+  server.registerTool(
+    "runner_options",
+    {
+      description: "Read the models, efforts, permissions and profiles offered by this worker, optionally for one harness.",
+      inputSchema: { harness: ID.optional() }
+    },
+    guard(async ({ harness }) => ok(await api.operations.runnerOptions(harness)))
+  );
+  server.registerTool(
+    "run_start",
+    {
+      description: "Play a card and its chain on this worker. Returns a run id. predecessorId identifies a completed arrival, including at an exclusive join.",
+      inputSchema: { handle: HANDLE, id: CARD_ID, name: ID.optional(), predecessorId: ID.optional() }
+    },
+    guard(async ({ handle, id, name, predecessorId }) => {
+      const { run } = await api.operations.start(handle, id, name, predecessorId);
+      if (!run) return ok({ run: null });
+      const { flowNodes, ...summary } = run;
+      return ok({ run: summary });
+    })
+  );
+  server.registerTool(
+    "run_inspect",
+    {
+      description: "Get one run with its played, current and upcoming cards by id, or list compact summaries newest first. active includes suspended runs.",
+      inputSchema: {
+        id: ID.optional(),
+        board: external_exports.string().optional().describe("Exact path from the run."),
+        active: external_exports.boolean().optional(),
+        limit: LIMIT,
+        offset: OFFSET
+      }
+    },
+    guard(async ({ id, board, active, limit = 25, offset = 0 }) => {
+      const { runs } = await api.operations.runs();
+      if (id) {
+        const run = runs.find((r) => r.id === id);
+        if (!run) throw new Error(`Unknown run ${id} on this worker.`);
+        return ok(run);
+      }
+      const matching = runs.filter(
+        (r) => (!board || board === r.path) && (active === void 0 || active === (r.state !== "ended"))
+      ).reverse();
+      const next = offset + limit;
+      return ok({
+        runs: matching.slice(offset, next).map(({ flowNodes, ...summary }) => summary),
+        nextOffset: next < matching.length ? next : void 0
+      });
+    })
+  );
+  server.registerTool(
+    "run_control",
+    {
+      description: "Stop after the current turn, resume a suspended run, restart an ended run or forget it. Resume starts a turn by default.",
+      inputSchema: {
+        id: ID,
+        action: external_exports.enum(["stop", "resume", "restart", "forget"]),
+        startTurn: external_exports.boolean().optional()
+      }
+    },
+    guard(async ({ action, id, startTurn }) => ok(await api.operations.actOnRun(action, id, startTurn)))
+  );
+  server.registerTool(
+    "board_card_executions",
+    {
+      description: "List execution provenance newest first. Include detail for the full agent configurations on this page.",
+      inputSchema: {
+        handle: HANDLE,
+        id: CARD_ID,
+        limit: LIMIT,
+        offset: OFFSET,
+        detail: external_exports.boolean().optional()
+      }
+    },
+    guard(
+      async ({ handle, id, offset = 0, limit = 25, detail }) => ok(await api.operations.executions(handle, id, offset, limit, detail))
+    )
+  );
+}
+
+// src/tools-hybridflow.ts
 function registerHybridflowTools(server, hybridflow) {
+  registerOperatorTools(server, hybridflow);
   server.registerTool("board_schema_values", {
     description: "List JSON Schema values on non-archived boards and cards, including ids, schemas and board names.",
-    inputSchema: {}
-  }, guard(async () => ok(await hybridflow.listSchemaValues())));
+    inputSchema: { id: external_exports.string().optional().describe("Read one schema by id.") }
+  }, guard(async ({ id }) => ok(id ? await hybridflow.operations.schemaValue(id) : await hybridflow.listSchemaValues())));
   server.registerTool("board_list", {
     description: "List board names and handles; use the returned handle for board operations.",
     inputSchema: {
@@ -21911,6 +22857,7 @@ function registerHybridflowTools(server, hybridflow) {
     description: "Create a board and return its full snapshot with the new handle. Name must be free.",
     inputSchema: {
       name: external_exports.string().describe("Unique board name."),
+      folderId: external_exports.string().optional().describe("Classification folder id."),
       boardFolder: GROUP_FOLDER,
       files: GROUP_FILES,
       values: GROUP_VALUES
@@ -21918,13 +22865,17 @@ function registerHybridflowTools(server, hybridflow) {
   }, guard(async ({ name, ...fields }) => ok(await hybridflow.createBoard(name, fields))));
   server.registerTool("board_get", {
     description: "Read a board snapshot with cards, workflows with saved values, revisions and cursor. Start edits here. See the hybridflow skill for design guidance.",
-    inputSchema: { handle: HANDLE }
-  }, guard(async ({ handle }) => ok(await hybridflow.getBoard(handle))));
+    inputSchema: { handle: HANDLE, view: external_exports.enum(["outline", "full"]).optional().describe("outline returns compact topology, revisions and geometry. Default full.") }
+  }, guard(async ({ handle, view }) => {
+    const board = await hybridflow.getBoard(handle);
+    return ok(view === "outline" ? outline(board) : board);
+  }));
   server.registerTool("board_patch", {
     description: "Edit board context, rename, archive or restore. The handle stays stable.",
     inputSchema: {
       handle: HANDLE,
       name: external_exports.string().optional().describe("New unique name."),
+      folderId: external_exports.string().optional().describe("Classification folder id. Empty ungroups."),
       boardFolder: GROUP_FOLDER,
       ...GROUP_PATCH,
       archive: external_exports.boolean().optional().describe("Archive or restore the board."),
@@ -21940,12 +22891,21 @@ function registerHybridflowTools(server, hybridflow) {
     inputSchema: {
       handle: HANDLE,
       flowNodes: external_exports.array(external_exports.object({
-        id: external_exports.string().optional().describe("Omit for a minted id; supply collision-free ids for batch links."),
+        id: external_exports.string().uuid().optional(),
+        key: external_exports.string().regex(/^[a-zA-Z][a-zA-Z0-9_-]*$/).optional().describe("Batch name. Reference as @key in links, routes or schema ids."),
         ...CARD_FIELDS,
         type: TYPE
-      }).strict()).describe("Cards to create; links may reference ids in the same batch.")
+      }).strict()).min(1),
+      validateOnly: external_exports.boolean().optional().describe("Run store authoring checks without creating cards."),
+      compact: external_exports.boolean().optional().describe("Return only ids, revisions and batch keys.")
     }
-  }, guard(async ({ handle, flowNodes }) => ok(await hybridflow.createFlowNodes(handle, flowNodes))));
+  }, guard(async ({ handle, flowNodes, validateOnly, compact }) => {
+    const { nodes, keys } = authorCards(flowNodes);
+    if (validateOnly) return ok(await hybridflow.operations.validateCards(handle, nodes));
+    const created = await hybridflow.createFlowNodes(handle, nodes);
+    if (compact) return ok({ flowNodes: created.flowNodes.map(({ id, revision }) => ({ id, revision })), keys });
+    return ok(Object.keys(keys).length ? { ...created, keys } : created);
+  }));
   server.registerTool("board_get_card", {
     description: "Read one card, including its revision, stored output and current run claim.",
     inputSchema: { handle: HANDLE, id: CARD_ID }
@@ -22040,12 +23000,25 @@ function registerHybridflowTools(server, hybridflow) {
   }, guard(async ({ handle, workflows }) => ok(await hybridflow.deleteWorkflows(handle, workflows))));
   server.registerTool("agent_list", {
     description: "List installed agent repositories and latest publications. Select using the published description.",
-    inputSchema: {}
-  }, guard(async () => ok(await hybridflow.listAgents())));
+    inputSchema: { compact: external_exports.boolean().optional().describe("Return selection fields without standing instructions.") }
+  }, guard(async ({ compact }) => {
+    const result = await hybridflow.listAgents();
+    if (!compact) return ok(result);
+    return ok({ agents: result.agents.map(({ id, name, harness, revision, published }) => ({
+      id,
+      name,
+      harness: published?.harness ?? harness,
+      harnesses: published?.harnesses,
+      description: published?.description,
+      version: published?.version,
+      revision
+    })) });
+  }));
   server.registerTool("agent_create", {
     description: "Clone an agent Git repository or create a local agent. See hybridflow references/execution/agents.md.",
     inputSchema: {
-      repository: external_exports.string().optional().describe("Git repository URL; empty creates a local repository."),
+      repository: external_exports.string().optional().describe("Git repository URL for import or initialization."),
+      importOnly: external_exports.boolean().optional().describe("Require an existing agent in this repository."),
       name: external_exports.string().optional().describe("Required for a new local agent."),
       harness: external_exports.enum(["claude", "codex", "muse", "pi"]).optional().describe("Required for a new local agent."),
       profileId: external_exports.string().optional().describe("Runner execution profile id; see the agents reference."),
@@ -22054,7 +23027,7 @@ function registerHybridflowTools(server, hybridflow) {
       instructions: external_exports.string().optional().describe("Standing instructions sent to turns."),
       description: external_exports.string().optional().describe("Selection guidance; not sent to turns.")
     }
-  }, guard(async ({ repository, name, harness, profileId, model, effort, description, instructions }) => ok(await hybridflow.createAgent({ repository, name, harness, profileId, model, effort, description, instructions }))));
+  }, guard(async (fields) => ok(await hybridflow.createAgent(fields))));
   server.registerTool("agent_get", {
     description: "Read one managed agent.",
     inputSchema: { id: AGENT_ID }
@@ -22065,8 +23038,6 @@ function registerHybridflowTools(server, hybridflow) {
       id: AGENT_ID,
       patch: external_exports.object({
         name: external_exports.string().optional().describe("New unique name."),
-        boardFolder: GROUP_FOLDER,
-        ...GROUP_PATCH,
         harness: external_exports.enum(["claude", "codex", "muse", "pi"]).optional().describe("New engine."),
         profileId: external_exports.string().optional().describe("New execution profile reference."),
         effort: external_exports.string().optional().describe("New default effort."),
@@ -22132,12 +23103,137 @@ function registerHybridflowTools(server, hybridflow) {
   }, guard(async () => ok(await hybridflow.getSchema())));
 }
 
+// src/hybridflow/operations.ts
+var boardPath = (handle) => `/boards/${encodeURIComponent(handle)}`;
+var BoardOperations = class {
+  constructor(worker) {
+    this.worker = worker;
+  }
+  worker;
+  search({ query, archived, limit, offset, ...filters }) {
+    return this.worker.hybridflowRequest("GET", "/search", void 0, {
+      ...filters,
+      q: query,
+      archived: archived ? "1" : void 0,
+      limit: limit?.toString(),
+      offset: offset?.toString()
+    });
+  }
+  validateCards(handle, flowNodes) {
+    return this.worker.hybridflowRequest(
+      "POST",
+      boardPath(handle) + "/flow-nodes",
+      { flowNodes },
+      { validate: "1" }
+    );
+  }
+  place(handle, moves) {
+    return this.worker.hybridflowRequest("PATCH", boardPath(handle) + "/layout", { moves });
+  }
+  pasteBoard(definition) {
+    return this.worker.hybridflowRequest(
+      "POST",
+      "/board-instances",
+      definition
+    );
+  }
+  pasteCards(handle, flowNodes, workflow, spot) {
+    return this.worker.hybridflowRequest(
+      "POST",
+      boardPath(handle) + "/flow-nodes/clipboard",
+      { flowNodes, workflow, spot }
+    );
+  }
+  checkCard(handle, id, request) {
+    return this.worker.hybridflowRequest("POST", boardPath(handle) + `/flow-nodes/${encodeURIComponent(id)}/check`, request);
+  }
+  async submitHuman(handle, id, output, ifMatch) {
+    if (output === void 0) throw new Error("Supply the human response in output.");
+    const card = await this.checkCard(handle, id, { output });
+    if (card.type !== "human" || card.archived || !["todo", "running", "done"].includes(card.status))
+      throw new Error("Work is available on an unarchived Human task marked todo, running or done.");
+    if (ifMatch !== void 0 && card.revision !== ifMatch)
+      throw new Error(`Card changed since revision ${ifMatch}. Read it again.`);
+    if (card.issues.length) throw new Error(card.issues.join("\n"));
+    if (!card.outputType && typeof output !== "string")
+      throw new Error("A Human task without an output schema takes a text response.");
+    const saved = await this.worker.patchFlowNode(handle, id, { status: "done", output }, card.revision);
+    return {
+      id: saved.id,
+      revision: saved.revision,
+      status: saved.status,
+      successor: saved.onSuccess?.flowNode
+    };
+  }
+  async executions(handle, id, offset, limit, detail = false) {
+    const all = await this.worker.hybridflowRequest(
+      "GET",
+      boardPath(handle) + `/flow-nodes/${encodeURIComponent(id)}/executions`
+    );
+    const end = offset + limit;
+    const page = all.reverse().slice(offset, end);
+    return {
+      executions: detail ? page : page.map(({ agent, ...record2 }) => {
+        const { agentId, version: version2, name, tag, commit } = agent;
+        return { ...record2, agent: { agentId, version: version2, name, tag, commit } };
+      }),
+      nextOffset: end < all.length ? end : void 0
+    };
+  }
+  schemaValue(id) {
+    return this.worker.hybridflowRequest("GET", "/schema-values/" + encodeURIComponent(id));
+  }
+  async folders(action, id, name) {
+    const entry = action === "rename" || action === "delete";
+    const named = action === "create" || action === "rename";
+    if (entry !== !!id?.trim() || named !== !!name?.trim()) {
+      throw new Error(
+        "Folder list takes no fields, create takes name, rename takes id and name, delete takes id."
+      );
+    }
+    const method = { list: "GET", create: "POST", rename: "PATCH", delete: "DELETE" }[action];
+    const path = "/folders/boards" + (id ? "/" + encodeURIComponent(id) : "");
+    return await this.worker.hybridflowRequest(method, path, named ? { name } : void 0) ?? { deleted: id };
+  }
+  async runnerOptions(harness) {
+    const result = await this.worker.hybridflowRequest("GET", "/options");
+    if (!harness) return result;
+    const selected = result.harnesses.find((h) => h.value === harness);
+    if (!selected)
+      throw new Error(
+        `Unknown harness ${harness}. Available: ${result.harnesses.map((h) => h.value).join(", ")}.`
+      );
+    return selected;
+  }
+  runs() {
+    return this.worker.hybridflowRequest("GET", "/chain-runs");
+  }
+  start(handle, id, name, predecessorId) {
+    return this.worker.hybridflowRequest("POST", "/chain-runs/play", {
+      path: handle,
+      flowNodeId: id,
+      name,
+      predecessorId,
+      afterPredecessor: predecessorId ? true : void 0
+    });
+  }
+  async actOnRun(action, runId, startTurn) {
+    if (startTurn !== void 0 && action !== "resume") throw new Error("startTurn applies only to resume.");
+    return await this.worker.hybridflowRequest("POST", "/chain-runs/" + action, {
+      runId,
+      startTurn: action === "resume" ? startTurn ?? true : void 0
+    }) ?? { runId, action };
+  }
+};
+
 // src/hybridflow/api.ts
 var HybridflowApi = class _HybridflowApi {
   constructor(files) {
     this.files = files;
+    this.operations = new BoardOperations(files);
   }
   files;
+  operations;
   /** Every board — names and handles, nothing on them. */
   async listBoards(archived = false) {
     return this.files.listBoards(archived);
@@ -22254,7 +23350,8 @@ var HybridflowApi = class _HybridflowApi {
   }
   /** File a managed agent. The name must be free. */
   async createAgent(agent) {
-    if (agent.repository?.trim()) return this.files.createAgent({ repository: agent.repository.trim() });
+    if (agent.repository?.trim()) return this.files.createAgent({ ...agent, repository: agent.repository.trim() });
+    if (agent.importOnly) throw new Error("Importing an existing agent requires its repository URL.");
     const name = agent.name?.trim();
     if (!name) throw new Error("An agent needs a name.");
     const harness = agent.harness?.trim();
@@ -22339,8 +23436,7 @@ var HybridflowApi = class _HybridflowApi {
 };
 
 // src/hybridflow-entry.ts
-var isEntry = process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href;
-if (isEntry) {
+if (isEntrypoint(import.meta.url)) {
   startServer(
     "kiao-hybridflow",
     ({ server, files }) => registerHybridflowTools(server, new HybridflowApi(files)),
