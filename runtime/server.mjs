@@ -21344,8 +21344,8 @@ var WorkerClient = class _WorkerClient {
       archived ? { archived: "1" } : {}
     );
   }
-  createBoard(name) {
-    return this.boardsJson("POST", "/hybridflow-runner/boards", { name });
+  createBoard(name, fields = {}) {
+    return this.boardsJson("POST", "/hybridflow-runner/boards", { name, ...fields });
   }
   getBoard(handle) {
     return this.boardsJson("GET", _WorkerClient.boardPath(handle));
@@ -21788,6 +21788,16 @@ var HANDLE = external_exports.string().describe("Board slug or id from board_lis
 var CARD_ID = external_exports.string().describe("Card id from board_get.");
 var WORKFLOW_ID = external_exports.string().describe("Workflow id from board_get.");
 var AGENT_ID = external_exports.string().describe("Managed agent id from agent_list.");
+var GROUP_VALUES = external_exports.custom(
+  (value) => value !== null && typeof value === "object" && !Array.isArray(value)
+).optional().describe("Shared JSON values keyed by field name. id and name are read-only.");
+var GROUP_FILES = external_exports.array(external_exports.string()).optional().describe("DCMS links to seed a new folder. Whole replacement.");
+var GROUP_FOLDER = external_exports.string().optional().describe("Destination DCMS link or context expression. Empty clears.");
+var GROUP_PATCH = {
+  setValues: GROUP_VALUES,
+  removeValues: external_exports.array(external_exports.string()).optional().describe("Top-level value keys to remove."),
+  files: GROUP_FILES
+};
 var TYPE = external_exports.enum([
   "human",
   "ai",
@@ -21803,15 +21813,15 @@ var TYPE = external_exports.enum([
   "value",
   "role"
 ]).describe("Card type. See hybridflow references/cards.md.");
-var VALUE_REFERENCE = external_exports.string().regex(/\{\{\s*(?:(?:input|workflow)(?:\.[^{}\s]+)?|role\.[A-Za-z0-9_-]+)\s*\}\}/);
-var NOTE = external_exports.string().describe("Note card Markdown. Use {{workflow.field}} or {{role.ID}}.");
+var VALUE_REFERENCE = external_exports.string().regex(/\{\{\s*(?:(?:input|board|workflow|context)(?:\.[^{}\s]+)?|boardFolder|workflowFolder|role\.[A-Za-z0-9_-]+)\s*\}\}/);
+var NOTE = external_exports.string().describe("Note card Markdown. Use {{context.field}} or {{role.ID}}.");
 var VALUE = external_exports.unknown().describe("Value card JSON payload.");
 var VALUE_TYPE = external_exports.string().describe('Value type: empty, "json-schema", or a same-board schema value id.');
 var ROLE_ID = external_exports.string().describe("Board-local Role ID for {{role.ID}}. Letters A\u2013Z, digits, underscores and hyphens. Empty clears.");
 var PEOPLE = external_exports.array(external_exports.string()).describe("People on a Role card, one plain-text line per entry. Whole replacement.");
 var OUTPUT_TYPE = external_exports.string().describe("Task schema id from board_schema_values; empty removes the schema. See hybridflow references/structured-data.md.");
 var TAGS = external_exports.array(external_exports.string()).describe("Tag words; whole replacement.");
-var BODY = external_exports.string().describe("Task description. Use {{workflow.field}} to read shared values and currentWokflow.field fences to stage assignments. See hybridflow references/structured-data.md.");
+var BODY = external_exports.string().describe("Task description. Use {{context.field}} to read shared values and currentWokflow.field fences to stage assignments. See hybridflow references/structured-data.md.");
 var CRITERIA = external_exports.array(external_exports.object({
   id: external_exports.string().optional().describe("Criterion id; minted if omitted."),
   text: external_exports.string().describe("Success criterion.")
@@ -21900,22 +21910,27 @@ function registerHybridflowTools(server, hybridflow) {
   server.registerTool("board_create", {
     description: "Create a board and return its full snapshot with the new handle. Name must be free.",
     inputSchema: {
-      name: external_exports.string().describe("Unique board name.")
+      name: external_exports.string().describe("Unique board name."),
+      boardFolder: GROUP_FOLDER,
+      files: GROUP_FILES,
+      values: GROUP_VALUES
     }
-  }, guard(async ({ name }) => ok(await hybridflow.createBoard(name))));
+  }, guard(async ({ name, ...fields }) => ok(await hybridflow.createBoard(name, fields))));
   server.registerTool("board_get", {
     description: "Read a board snapshot with cards, workflows with saved values, revisions and cursor. Start edits here. See the hybridflow skill for design guidance.",
     inputSchema: { handle: HANDLE }
   }, guard(async ({ handle }) => ok(await hybridflow.getBoard(handle))));
   server.registerTool("board_patch", {
-    description: "Rename, archive or restore a board; its handle stays stable.",
+    description: "Edit board context, rename, archive or restore. The handle stays stable.",
     inputSchema: {
       handle: HANDLE,
       name: external_exports.string().optional().describe("New unique name."),
+      boardFolder: GROUP_FOLDER,
+      ...GROUP_PATCH,
       archive: external_exports.boolean().optional().describe("Archive or restore the board."),
       ifMatch: IF_MATCH
     }
-  }, guard(async ({ handle, name, archive, ifMatch }) => ok(await hybridflow.patchBoard(handle, { name, archive }, ifMatch))));
+  }, guard(async ({ handle, ifMatch, ...patch }) => ok(await hybridflow.patchBoard(handle, patch, ifMatch))));
   server.registerTool("board_delete", {
     description: "Permanently delete the board and its cards and workflows.",
     inputSchema: { handle: HANDLE }
@@ -21973,9 +21988,12 @@ function registerHybridflowTools(server, hybridflow) {
     inputSchema: {
       handle: HANDLE,
       name: external_exports.string().optional().describe("Workflow group name."),
+      workflowFolder: GROUP_FOLDER,
+      files: GROUP_FILES,
+      values: GROUP_VALUES,
       flowNodes: external_exports.array(external_exports.string()).optional().describe("Member card ids on this board.")
     }
-  }, guard(async ({ handle, name, flowNodes }) => ok(await hybridflow.createWorkflow(handle, { name, flowNodes }))));
+  }, guard(async ({ handle, ...workflow }) => ok(await hybridflow.createWorkflow(handle, workflow))));
   server.registerTool("workflow_get", {
     description: "Read a workflow with its id, name, revision and saved workflow fields under values.",
     inputSchema: { handle: HANDLE, id: WORKFLOW_ID }
@@ -21993,10 +22011,9 @@ function registerHybridflowTools(server, hybridflow) {
         version: external_exports.literal(1),
         workflow: external_exports.object({
           name: external_exports.string(),
-          // Keep every key of the stored JSON object.
-          values: external_exports.custom(
-            (value) => value !== null && typeof value === "object" && !Array.isArray(value)
-          ).optional().describe("Saved workflow values as a JSON object.")
+          values: GROUP_VALUES,
+          files: GROUP_FILES,
+          workflowFolder: GROUP_FOLDER
         }).strict(),
         flowNodes: external_exports.array(external_exports.object({ id: external_exports.string() }).passthrough())
       }).strict().describe("The complete JSON object from workflow_copy or Dashboard Copy workflow as JSON."),
@@ -22004,14 +22021,16 @@ function registerHybridflowTools(server, hybridflow) {
     }
   }, guard(async ({ handle, clipboard, spot }) => ok(await hybridflow.pasteWorkflow(handle, clipboard, spot))));
   server.registerTool("workflow_patch", {
-    description: "Rename a workflow group without changing membership.",
+    description: "Edit the workflow name, values, folder or files.",
     inputSchema: {
       handle: HANDLE,
       id: WORKFLOW_ID,
-      name: external_exports.string().describe("New name."),
+      name: external_exports.string().optional().describe("New name."),
+      workflowFolder: GROUP_FOLDER,
+      ...GROUP_PATCH,
       ifMatch: IF_MATCH
     }
-  }, guard(async ({ handle, id, name, ifMatch }) => ok(await hybridflow.patchWorkflow(handle, id, { name }, ifMatch))));
+  }, guard(async ({ handle, id, ifMatch, ...patch }) => ok(await hybridflow.patchWorkflow(handle, id, patch, ifMatch))));
   server.registerTool("workflow_delete", {
     description: "Delete workflow groups and retain their ungrouped cards.",
     inputSchema: {
@@ -22046,6 +22065,8 @@ function registerHybridflowTools(server, hybridflow) {
       id: AGENT_ID,
       patch: external_exports.object({
         name: external_exports.string().optional().describe("New unique name."),
+        boardFolder: GROUP_FOLDER,
+        ...GROUP_PATCH,
         harness: external_exports.enum(["claude", "codex", "muse", "pi"]).optional().describe("New engine."),
         profileId: external_exports.string().optional().describe("New execution profile reference."),
         effort: external_exports.string().optional().describe("New default effort."),
@@ -22125,10 +22146,10 @@ var HybridflowApi = class _HybridflowApi {
     return this.files.listSchemaValues();
   }
   /** Create a board. Answers it whole — its handle among it, which the card tools take. */
-  async createBoard(name) {
+  async createBoard(name, fields = {}) {
     const trimmed = name.trim();
     if (!trimmed) throw new Error("Board name must not be empty.");
-    return this.files.createBoard(trimmed);
+    return this.files.createBoard(trimmed, fields);
   }
   /** Read one board whole — its cards and workflows — and the cursor it was read at. */
   async getBoard(handle) {
