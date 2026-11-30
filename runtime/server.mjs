@@ -6896,7 +6896,7 @@ import { pathToFileURL } from "url";
 // package.json
 var package_default = {
   name: "kiao-mcp",
-  version: "2.3.0",
+  version: "2.4.0",
   private: true,
   type: "module",
   bin: {
@@ -21384,6 +21384,12 @@ var WorkerClient = class _WorkerClient {
   static boardPath(handle) {
     return `/hybridflow-runner/boards/${encodeURIComponent(handle)}`;
   }
+  async copyBoard(handle) {
+    const path = _WorkerClient.boardPath(handle) + "/clipboard";
+    const response = await this.req(path, { method: "GET" });
+    if (!response.ok) throw new WorkerError(await boardsFailure(path, response), response.status, response.statusText);
+    return response.text();
+  }
   listBoards(archived = false) {
     return this.boardsJson(
       "GET",
@@ -21840,12 +21846,14 @@ var HANDLE = external_exports.string().trim().min(1).describe("Board slug or id 
 var CARD_ID = external_exports.string().describe("Card id from board_get.");
 var WORKFLOW_ID = external_exports.string().describe("Workflow id from board_get.");
 var AGENT_ID = external_exports.string().describe("Managed agent id from agent_list.");
+var GROUP_DESCRIPTION = external_exports.string().optional().describe("Short description used to find this board or workflow.");
 var GROUP_VALUES = external_exports.custom(
   (value) => value !== null && typeof value === "object" && !Array.isArray(value)
 ).optional().describe("Shared JSON values keyed by field name. id and name are read-only.");
 var GROUP_FILES = external_exports.array(external_exports.string()).optional().describe("DCMS links to seed a new folder. Whole replacement.");
 var GROUP_FOLDER = external_exports.string().optional().describe("Destination DCMS link or context expression. Empty clears.");
 var GROUP_PATCH = {
+  description: GROUP_DESCRIPTION,
   setValues: GROUP_VALUES,
   removeValues: external_exports.array(external_exports.string()).optional().describe("Top-level value keys to remove."),
   files: GROUP_FILES
@@ -22447,14 +22455,16 @@ async function sourceClip(api, options) {
     kind: "board",
     board: {
       name: name ?? board.name,
+      description: board.description,
       boardFolder: board.boardFolder,
       files: board.files,
       folderId: board.folderId,
       values: { ...board.values, ...setValues }
     },
-    workflows: workflows.map(({ id, name: name2, files, values, workflowFolder }) => ({
+    workflows: workflows.map(({ id, name: name2, description, files, values, workflowFolder }) => ({
       id,
       name: name2,
+      description,
       files,
       values,
       workflowFolder
@@ -22564,9 +22574,9 @@ var identity = ({ id, title }) => ({ id, title });
 // src/hybridflow/layout.ts
 function outline({ board, cursor, workflows, flowNodes }) {
   return {
-    board: { id: board.id, name: board.name, slug: board.slug, revision: board.revision },
+    board: { id: board.id, name: board.name, description: board.description, slug: board.slug, revision: board.revision },
     cursor,
-    workflows: workflows.map(({ id, name, revision }) => ({ id, name, revision })),
+    workflows: workflows.map(({ id, name, description, revision }) => ({ id, name, description, revision })),
     cards: flowNodes.map((n) => ({
       id: n.id,
       title: n.title,
@@ -22656,7 +22666,7 @@ function registerOperatorTools(server, api) {
   server.registerTool(
     "hybridflow_search",
     {
-      description: "Find boards, workflows and cards by name, id or task text. Filter by board, type, status or exact tag. Follow nextOffset.",
+      description: "Find boards, workflows and cards by name, id, board or workflow description, or card text. Filter by board, type, status or exact tag. Follow nextOffset.",
       inputSchema: {
         query: external_exports.string().optional(),
         kind: external_exports.enum(["board", "workflow", "card"]).optional(),
@@ -22863,6 +22873,7 @@ function registerHybridflowTools(server, hybridflow) {
       name: external_exports.string().describe("Unique board name."),
       folderId: external_exports.string().optional().describe("Classification folder id."),
       boardFolder: GROUP_FOLDER,
+      description: GROUP_DESCRIPTION,
       files: GROUP_FILES,
       values: GROUP_VALUES
     }
@@ -22873,6 +22884,30 @@ function registerHybridflowTools(server, hybridflow) {
   }, guard(async ({ handle, view }) => {
     const board = await hybridflow.getBoard(handle);
     return ok(view === "outline" ? outline(board) : board);
+  }));
+  server.registerTool("board_copy", {
+    description: "Export a whole board as portable Dashboard clipboard JSON, including workflows, cards and saved values.",
+    inputSchema: { handle: HANDLE }
+  }, guard(async ({ handle }) => ok(await hybridflow.operations.copyBoard(handle))));
+  server.registerTool("board_paste", {
+    description: "Paste a board as an independent copy. Supply source for a same-store copy in one call, or clipboard for portable JSON. Returns the new board.",
+    inputSchema: {
+      source: HANDLE.optional(),
+      clipboard: external_exports.union([external_exports.string().min(1), external_exports.object({
+        kind: external_exports.literal("kiao-board"),
+        version: external_exports.literal(2),
+        name: external_exports.string(),
+        workflows: external_exports.array(external_exports.object({ id: external_exports.string() }).passthrough()),
+        flowNodes: external_exports.array(external_exports.object({ id: external_exports.string() }).passthrough())
+      }).passthrough()]).optional().describe("Complete board_copy or Dashboard clipboard as JSON text or an object."),
+      name: external_exports.string().trim().min(1).optional().describe("New unique board name. Omit to choose a free copy name."),
+      folderId: external_exports.string().optional().describe("Destination classification folder. Empty places the board at the top level.")
+    }
+  }, guard(async ({ source, clipboard, name, folderId }) => {
+    if (source && clipboard) throw new Error("Supply exactly one of source or clipboard.");
+    const snapshot = source ? await hybridflow.operations.copyBoard(source) : clipboard;
+    if (!snapshot) throw new Error("Supply a source board or its clipboard JSON.");
+    return ok(await hybridflow.operations.pasteBoardClipboard(snapshot, name, folderId));
   }));
   server.registerTool("board_patch", {
     description: "Edit board context, rename, archive or restore. The handle stays stable.",
@@ -22953,6 +22988,7 @@ function registerHybridflowTools(server, hybridflow) {
       handle: HANDLE,
       name: external_exports.string().optional().describe("Workflow group name."),
       workflowFolder: GROUP_FOLDER,
+      description: GROUP_DESCRIPTION,
       files: GROUP_FILES,
       values: GROUP_VALUES,
       flowNodes: external_exports.array(external_exports.string()).optional().describe("Member card ids on this board.")
@@ -22975,6 +23011,7 @@ function registerHybridflowTools(server, hybridflow) {
         version: external_exports.literal(1),
         workflow: external_exports.object({
           name: external_exports.string(),
+          description: GROUP_DESCRIPTION,
           values: GROUP_VALUES,
           files: GROUP_FILES,
           workflowFolder: GROUP_FOLDER
@@ -22985,7 +23022,7 @@ function registerHybridflowTools(server, hybridflow) {
     }
   }, guard(async ({ handle, clipboard, spot }) => ok(await hybridflow.pasteWorkflow(handle, clipboard, spot))));
   server.registerTool("workflow_patch", {
-    description: "Edit the workflow name, values, folder or files.",
+    description: "Edit the workflow name, description, values, folder or files.",
     inputSchema: {
       handle: HANDLE,
       id: WORKFLOW_ID,
@@ -23133,6 +23170,12 @@ var BoardOperations = class {
   }
   place(handle, moves) {
     return this.worker.hybridflowRequest("PATCH", boardPath(handle) + "/layout", { moves });
+  }
+  copyBoard(handle) {
+    return this.worker.copyBoard(handle);
+  }
+  pasteBoardClipboard(clipboard, name, folderId) {
+    return this.worker.hybridflowRequest("POST", "/boards/clipboard", { clipboard, name, folderId });
   }
   pasteBoard(definition) {
     return this.worker.hybridflowRequest(
