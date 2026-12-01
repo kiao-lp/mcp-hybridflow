@@ -6896,7 +6896,7 @@ import { pathToFileURL } from "url";
 // package.json
 var package_default = {
   name: "kiao-mcp",
-  version: "2.4.0",
+  version: "2.5.0",
   private: true,
   type: "module",
   bin: {
@@ -21861,6 +21861,7 @@ var GROUP_PATCH = {
 var TYPE = external_exports.enum([
   "human",
   "ai",
+  "system-script",
   "start",
   "shutdown",
   "scheduler",
@@ -21921,18 +21922,18 @@ var SIZE = external_exports.object({
 var STATUS = external_exports.enum(["draft", "ready", "todo", "blocked", "running", "waiting-refresh", "interrupted", "done", "error"]).describe("Work state; ready offers Play. Never manufacture running or waiting-refresh.");
 var ON_SUCCESS = external_exports.object({
   flowNode: external_exports.string().optional().describe("Single successor card id; empty unlinks."),
-  flowNodes: external_exports.array(external_exports.string()).optional().describe("Gateway successor ids. For a limiter, in first- and second-branch order."),
+  flowNodes: external_exports.array(external_exports.string()).optional().describe("Branch successor ids for gateways, limiters and system scripts. For a limiter, in first- and second-branch order."),
   mode: external_exports.enum(["end", "continue"]).optional().describe("AI conversation handover; default end."),
   compact: external_exports.boolean().optional().describe("Compact the AI conversation after success.")
 }).strict().describe("Whole replacement; preserve other options. See hybridflow references/chains.md.");
 var ROUTES = external_exports.array(
   external_exports.object({
     condition: external_exports.string().describe(
-      "CEL condition returning a boolean. Read input, board, workflow, context and role.ID."
+      "Exclusive gateway CEL condition or system script exit code as a decimal string from 0 to 255."
     ),
     flowNode: external_exports.string().describe("Successor card id from onSuccess.flowNodes.")
   }).strict()
-).describe("Exclusive gateway routes. First true condition wins. Replaces the whole ordered list.");
+).describe("Replaces all routes. Exclusive gateways take the first true condition. System scripts match the exit code.");
 var IF_MATCH = external_exports.number().int().optional().describe("Revision from the read; send for derived writes. On 409, read again.");
 var CARD_FIELDS = {
   title: external_exports.string().optional().describe("Card name; AI prompt fallback if body is empty."),
@@ -21957,6 +21958,8 @@ var CARD_FIELDS = {
   pullRequestStatus: PULL_REQUEST_STATUS.optional(),
   commitId: COMMIT_ID.optional(),
   commitStatus: COMMIT_STATUS.optional(),
+  script: external_exports.string().optional().describe("Source for /bin/sh on the worker. Empty clears."),
+  timeoutSeconds: external_exports.number().int().positive().max(2147483647).optional().describe("System Script timeout in seconds. Defaults to 300 on creation."),
   maxPasses: MAX_PASSES.optional(),
   spot: SPOT.optional(),
   size: SIZE.optional(),
@@ -22008,13 +22011,14 @@ function validateCard(node) {
     throw new Error(`${label} (${type}): ${why}`);
   };
   const branches = node.onSuccess?.flowNodes ?? [];
-  const splits = ["gateway", "exclusive-gateway", "limiter"].includes(type);
+  const splits = ["gateway", "exclusive-gateway", "limiter", "system-script"].includes(type);
   if (node.onSuccess?.flowNode && splits) fail("Use onSuccess.flowNodes for ordered branches.");
   if (branches.length && !splits) fail("This type takes a single onSuccess.flowNode.");
   if (["shutdown", "note", "role", "value"].includes(type) && node.onSuccess?.flowNode)
     fail("This type cannot have successors.");
   if (type === "limiter" && branches.length > 2) fail("A limiter accepts two branches.");
-  if (node.routes?.length && type !== "exclusive-gateway") fail("Only an exclusive gateway accepts routes.");
+  if (node.routes?.length && type !== "exclusive-gateway" && type !== "system-script")
+    fail("Only exclusive gateways and system scripts accept routes.");
   if (node.routes?.some((r) => !branches.includes(r.flowNode)))
     fail("Each route must target a linked successor.");
   if (node.at && node.duration) fail("Choose one scheduler time or duration.");
@@ -22754,7 +22758,7 @@ function registerOperatorTools(server, api) {
         text: external_exports.array(external_exports.string()).optional(),
         input: external_exports.unknown().optional(),
         output: external_exports.unknown().optional().describe("Sample to validate against the task output schema."),
-        evaluateRoutes: external_exports.boolean().optional()
+        evaluateRoutes: external_exports.boolean().optional().describe("Select an exclusive gateway route using sample input.")
       }
     },
     guard(async ({ handle, id, ...request }) => ok(await api.operations.checkCard(handle, id, request)))
@@ -22825,9 +22829,17 @@ function registerOperatorTools(server, api) {
     })
   );
   server.registerTool(
+    "run_script_logs",
+    {
+      description: "Read recorded System Script results, exit codes, stdout and stderr for a run on this worker.",
+      inputSchema: { id: ID.describe("Run id from run_start or run_inspect.") }
+    },
+    guard(async ({ id }) => ok(await api.operations.scriptLogs(id)))
+  );
+  server.registerTool(
     "run_control",
     {
-      description: "Stop after the current turn, resume a suspended run, restart an ended run or forget it. Resume starts a turn by default.",
+      description: "Stop after the current turn or cancel a running System Script. Resume a suspended run, restart an ended run or forget it. Resume starts a turn by default.",
       inputSchema: {
         id: ID,
         action: external_exports.enum(["stop", "resume", "restart", "forget"]),
@@ -22971,7 +22983,7 @@ function registerHybridflowTools(server, hybridflow) {
     }
   }, guard(async ({ handle, flowNodes }) => ok(await hybridflow.deleteFlowNodes(handle, flowNodes))));
   server.registerTool("board_chain_card", {
-    description: "Link or unlink cards without changing conversation options. Empty clears outgoing links; on a Gateway, a target adds a branch. Topology rules: hybridflow references/chains.md.",
+    description: "Link cards. Empty clears outgoing links. A target adds a branch on gateways, limiters and system scripts. See hybridflow references/chains.md.",
     inputSchema: {
       handle: HANDLE,
       id: CARD_ID,
@@ -23254,6 +23266,12 @@ var BoardOperations = class {
   }
   runs() {
     return this.worker.hybridflowRequest("GET", "/chain-runs");
+  }
+  scriptLogs(runId) {
+    return this.worker.hybridflowRequest(
+      "GET",
+      `/chain-runs/${encodeURIComponent(runId)}/script-logs`
+    );
   }
   start(handle, id, name, predecessorId) {
     return this.worker.hybridflowRequest("POST", "/chain-runs/play", {
