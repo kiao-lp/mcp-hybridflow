@@ -6896,7 +6896,7 @@ import { pathToFileURL } from "url";
 // package.json
 var package_default = {
   name: "kiao-mcp",
-  version: "2.5.0",
+  version: "2.6.0",
   private: true,
   type: "module",
   bin: {
@@ -22725,11 +22725,18 @@ function registerOperatorTools(server, api) {
   server.registerTool(
     "board_layout",
     {
-      description: "Plan or apply a left-to-right layout with separate workflow lanes. Apply accepts manual or previewed moves with card revisions. One stale card rejects the entire batch.",
+      description: "Plan or apply a layout. Default lanes run left to right. Serpentine follows one selected path in alternating rows from the top right. Its store plan includes geometry and revision-checked moves. Apply also accepts manual or previewed moves atomically.",
       inputSchema: {
         action: external_exports.enum(["plan", "apply"]),
         handle: HANDLE,
         workflow: ID.optional(),
+        mode: external_exports.enum(["lanes", "serpentine"]).optional(),
+        cards: external_exports.array(ID).optional(),
+        origin: SPOT.optional(),
+        columns: external_exports.number().int().positive().optional(),
+        columnGap: external_exports.number().int().nonnegative().optional(),
+        rowGap: external_exports.number().int().nonnegative().optional(),
+        measuredHeights: external_exports.record(external_exports.number().int().positive()).optional(),
         moves: external_exports.array(
           external_exports.object({
             id: ID,
@@ -22740,12 +22747,17 @@ function registerOperatorTools(server, api) {
         ).optional()
       }
     },
-    guard(async ({ action, handle, workflow, moves }) => {
-      if (moves && (workflow || action === "plan"))
-        throw new Error("Use moves with apply. A workflow filter applies to automatic layout.");
-      const positions = moves ?? arrange(await api.getBoard(handle), workflow);
-      if (action === "plan") return ok({ moves: positions });
-      return ok(positions.length ? await api.operations.place(handle, positions) : { placed: 0 });
+    guard(async ({ action, handle, workflow, moves, mode, ...options }) => {
+      if (moves) {
+        if (action !== "apply" || workflow || Object.keys(options).length)
+          throw new Error("Use explicit moves with apply and no planning options.");
+        return ok(moves.length ? await api.operations.place(handle, moves) : { placed: 0 });
+      }
+      if (mode !== "serpentine" && Object.keys(options).length)
+        throw new Error("Card selection and grid parameters require serpentine mode.");
+      const plan = mode === "serpentine" ? await api.operations.planSerpentine(handle, { workflow, ...options }) : { moves: arrange(await api.getBoard(handle), workflow) };
+      if (action === "plan") return ok(plan);
+      return ok(plan.moves.length ? await api.operations.place(handle, plan.moves) : { placed: 0 });
     })
   );
   server.registerTool(
@@ -23178,6 +23190,13 @@ var BoardOperations = class {
       boardPath(handle) + "/flow-nodes",
       { flowNodes },
       { validate: "1" }
+    );
+  }
+  planSerpentine(handle, request) {
+    return this.worker.hybridflowRequest(
+      "POST",
+      boardPath(handle) + "/layout/plan",
+      request
     );
   }
   place(handle, moves) {
