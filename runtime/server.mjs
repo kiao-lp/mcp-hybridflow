@@ -21922,7 +21922,7 @@ var SIZE = external_exports.object({
 var STATUS = external_exports.enum(["draft", "ready", "todo", "blocked", "running", "waiting-refresh", "interrupted", "done", "error"]).describe("Work state; ready offers Play. Never manufacture running or waiting-refresh.");
 var ON_SUCCESS = external_exports.object({
   flowNode: external_exports.string().optional().describe("Single successor card id; empty unlinks."),
-  flowNodes: external_exports.array(external_exports.string()).optional().describe("Branch successor ids for gateways, limiters and system scripts. For a limiter, in first- and second-branch order."),
+  flowNodes: external_exports.array(external_exports.string()).optional().describe("Ordered successor ids for gateways and limiters, or at most one id for a system script."),
   mode: external_exports.enum(["end", "continue"]).optional().describe("AI conversation handover; default end."),
   compact: external_exports.boolean().optional().describe("Compact the AI conversation after success.")
 }).strict().describe("Whole replacement; preserve other options. See hybridflow references/chains.md.");
@@ -22011,12 +22011,13 @@ function validateCard(node) {
     throw new Error(`${label} (${type}): ${why}`);
   };
   const branches = node.onSuccess?.flowNodes ?? [];
-  const splits = ["gateway", "exclusive-gateway", "limiter", "system-script"].includes(type);
-  if (node.onSuccess?.flowNode && splits) fail("Use onSuccess.flowNodes for ordered branches.");
-  if (branches.length && !splits) fail("This type takes a single onSuccess.flowNode.");
+  const usesSuccessorList = ["gateway", "exclusive-gateway", "limiter", "system-script"].includes(type);
+  if (node.onSuccess?.flowNode && usesSuccessorList) fail("Use onSuccess.flowNodes for this type.");
+  if (branches.length && !usesSuccessorList) fail("This type takes a single onSuccess.flowNode.");
   if (["shutdown", "note", "role", "value"].includes(type) && node.onSuccess?.flowNode)
     fail("This type cannot have successors.");
   if (type === "limiter" && branches.length > 2) fail("A limiter accepts two branches.");
+  if (type === "system-script" && branches.length > 1) fail("A system script accepts one successor.");
   if (node.routes?.length && type !== "exclusive-gateway" && type !== "system-script")
     fail("Only exclusive gateways and system scripts accept routes.");
   if (node.routes?.some((r) => !branches.includes(r.flowNode)))
@@ -22995,7 +22996,7 @@ function registerHybridflowTools(server, hybridflow) {
     }
   }, guard(async ({ handle, flowNodes }) => ok(await hybridflow.deleteFlowNodes(handle, flowNodes))));
   server.registerTool("board_chain_card", {
-    description: "Link cards. Empty clears outgoing links. A target adds a branch on gateways, limiters and system scripts. See hybridflow references/chains.md.",
+    description: "Link cards. Empty clears outgoing links. A target adds a branch on gateways and limiters or replaces the successor of a system script. See hybridflow references/chains.md.",
     inputSchema: {
       handle: HANDLE,
       id: CARD_ID,
