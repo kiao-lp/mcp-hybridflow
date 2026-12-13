@@ -6896,7 +6896,7 @@ import { pathToFileURL } from "url";
 // package.json
 var package_default = {
   name: "kiao-mcp",
-  version: "2.6.0",
+  version: "2.7.0",
   private: true,
   type: "module",
   bin: {
@@ -21918,7 +21918,7 @@ var SPOT = external_exports.object({
 var SIZE = external_exports.object({
   w: external_exports.number().int().positive().max(2147483647),
   h: external_exports.number().int().nonnegative().max(2147483647).optional()
-}).strict().describe("Canvas pixels. Omit h for natural height.");
+}).strict().describe("Whole card size in canvas pixels. Set w to fit visible content. Omit h or use 0 for natural height; a positive h fixes the height.");
 var STATUS = external_exports.enum(["draft", "ready", "todo", "blocked", "running", "waiting-refresh", "interrupted", "done", "error"]).describe("Work state; ready offers Play. Never manufacture running or waiting-refresh.");
 var ON_SUCCESS = external_exports.object({
   flowNode: external_exports.string().optional().describe("Single successor card id; empty unlinks."),
@@ -22596,12 +22596,13 @@ function outline({ board, cursor, workflows, flowNodes }) {
     }))
   };
 }
-var width = (n) => Math.max(221, n.size?.w ?? 0);
-var height = (n) => Math.max(134, n.size?.h ?? 0);
-function arrange({ flowNodes, workflows }, workflow) {
+function arrange({ flowNodes, workflows }, geometry, workflow, columnGap = 40, rowGap = 28) {
   if (workflow && !workflows.some((w) => w.id === workflow))
     throw new Error("Workflow is missing from this board.");
   const visible = flowNodes.filter((n) => !n.archived);
+  const boxes = new Map(geometry.cards.map((c) => [c.id, c]));
+  if (boxes.size !== visible.length || visible.some((n) => boxes.get(n.id)?.revision !== n.revision))
+    throw new Error("The board changed while reading card dimensions. Plan again.");
   const nodes = workflow ? visible.filter((n) => n.workflow === workflow) : visible;
   const byId = new Map(nodes.map((n) => [n.id, n]));
   const incoming = new Map(nodes.map((n) => [n.id, 0]));
@@ -22619,25 +22620,40 @@ function arrange({ flowNodes, workflows }, workflow) {
       if (!incoming.get(id)) queue.push(byId.get(id));
     }
   }
-  const columns = [];
   const groups = /* @__PURE__ */ new Map();
+  const columns = /* @__PURE__ */ new Map();
   for (const n of nodes) {
     const col = rank.get(n.id) ?? 0;
-    columns[col] = Math.max(columns[col] ?? 0, width(n));
+    if (!columns.has(col)) columns.set(col, []);
+    columns.get(col).push(n);
     const group = n.workflow ?? "";
     if (!groups.has(group)) groups.set(group, []);
     groups.get(group).push(n);
   }
-  let x = 48;
-  const left = columns.map((w) => {
-    const here = x;
-    x += w + 72;
-    return here;
-  });
+  const left = /* @__PURE__ */ new Map();
+  const laneNextX = /* @__PURE__ */ new Map();
+  const fromPredecessors = /* @__PURE__ */ new Map();
+  for (const [, members] of [...columns].sort(([a], [b]) => a - b)) {
+    const starts = /* @__PURE__ */ new Map();
+    for (const n of members) {
+      const lane = n.workflow ?? "";
+      const x = Math.max(starts.get(lane) ?? laneNextX.get(lane) ?? 48, fromPredecessors.get(n.id) ?? 48);
+      starts.set(lane, x);
+    }
+    for (const n of members) {
+      const lane = n.workflow ?? "";
+      const x = starts.get(lane);
+      left.set(n.id, x);
+      const nextX = x + boxes.get(n.id).w + columnGap;
+      laneNextX.set(lane, Math.max(laneNextX.get(lane) ?? 0, nextX));
+      for (const id of successors(n)) fromPredecessors.set(id, Math.max(fromPredecessors.get(id) ?? 0, nextX));
+    }
+  }
   let top = 48;
+  const laneGap = 16 + 32 + rowGap;
   if (workflow)
     for (const n of visible) {
-      if (n.workflow !== workflow && n.spot) top = Math.max(top, n.spot.y + height(n) + 96);
+      if (n.workflow !== workflow && n.spot) top = Math.max(top, n.spot.y + boxes.get(n.id).h + laneGap);
     }
   const moves = [];
   for (const lane of groups.values()) {
@@ -22645,12 +22661,15 @@ function arrange({ flowNodes, workflows }, workflow) {
     let last = top;
     for (const n of lane) {
       const col = rank.get(n.id) ?? 0;
-      const spot = { x: left[col], y: bottom.get(col) ?? top };
-      bottom.set(col, spot.y + height(n) + 56);
-      last = Math.max(last, spot.y + height(n));
+      const spot = { x: left.get(n.id), y: bottom.get(col) ?? top };
+      const edge = spot.y + boxes.get(n.id).h;
+      bottom.set(col, edge + rowGap);
+      last = Math.max(last, edge);
+      if (spot.x > 2147483647 || spot.y > 2147483647)
+        throw new Error(`Layout exceeds canvas coordinates at card ${n.id}.`);
       if (n.spot?.x !== spot.x || n.spot?.y !== spot.y) moves.push({ id: n.id, ifMatch: n.revision, spot });
     }
-    top = last + 96;
+    top = last + laneGap;
   }
   return moves;
 }
@@ -22659,6 +22678,11 @@ function arrange({ flowNodes, workflows }, workflow) {
 var ID = external_exports.string().trim().min(1);
 var LIMIT = external_exports.number().int().min(1).max(100).optional();
 var OFFSET = external_exports.number().int().nonnegative().optional();
+var GEOMETRY_SCOPE = {
+  workflow: ID.optional(),
+  cards: external_exports.array(ID).optional(),
+  measuredHeights: external_exports.record(external_exports.number().int().positive().max(2147483647)).optional().describe("Rendered canvas heights at current widths, keyed by card ID.")
+};
 var ANSWER = external_exports.union([
   external_exports.string(),
   external_exports.object({
@@ -22724,20 +22748,31 @@ function registerOperatorTools(server, api) {
     guard(async (args) => ok(await instantiate(api, args)))
   );
   server.registerTool(
+    "board_geometry",
+    {
+      description: "Measure card rectangles, height sources, workflow frames, overlaps and space between cards. Compare proposed sizes and positions without writing. Scope by cards, workflow or the whole live board.",
+      inputSchema: {
+        handle: HANDLE,
+        ...GEOMETRY_SCOPE,
+        proposed: external_exports.record(SPOT).optional().describe("Preview positions by card ID."),
+        proposedSizes: external_exports.record(SIZE).optional().describe("Preview replacement sizes by card ID.")
+      }
+    },
+    guard(async ({ handle, ...request }) => ok(await api.operations.geometry(handle, request)))
+  );
+  server.registerTool(
     "board_layout",
     {
-      description: "Plan or apply a layout. Default lanes run left to right. Serpentine follows one selected path in alternating rows from the top right. Its store plan includes geometry and revision-checked moves. Apply also accepts manual or previewed moves atomically.",
+      description: "Place cards using their effective dimensions and edge-to-edge gaps. Default lanes run left to right. Serpentine follows one path from the top right. Plan returns revisioned moves. Apply accepts reviewed moves with optional sizes atomically.",
       inputSchema: {
         action: external_exports.enum(["plan", "apply"]),
         handle: HANDLE,
-        workflow: ID.optional(),
+        ...GEOMETRY_SCOPE,
         mode: external_exports.enum(["lanes", "serpentine"]).optional(),
-        cards: external_exports.array(ID).optional(),
         origin: SPOT.optional(),
         columns: external_exports.number().int().positive().optional(),
-        columnGap: external_exports.number().int().nonnegative().optional(),
-        rowGap: external_exports.number().int().nonnegative().optional(),
-        measuredHeights: external_exports.record(external_exports.number().int().positive()).optional(),
+        columnGap: external_exports.number().int().nonnegative().max(2147483647).optional(),
+        rowGap: external_exports.number().int().nonnegative().max(2147483647).optional(),
         moves: external_exports.array(
           external_exports.object({
             id: ID,
@@ -22754,9 +22789,19 @@ function registerOperatorTools(server, api) {
           throw new Error("Use explicit moves with apply and no planning options.");
         return ok(moves.length ? await api.operations.place(handle, moves) : { placed: 0 });
       }
-      if (mode !== "serpentine" && Object.keys(options).length)
-        throw new Error("Card selection and grid parameters require serpentine mode.");
-      const plan = mode === "serpentine" ? await api.operations.planSerpentine(handle, { workflow, ...options }) : { moves: arrange(await api.getBoard(handle), workflow) };
+      let plan;
+      if (mode === "serpentine") {
+        plan = await api.operations.planSerpentine(handle, { workflow, ...options });
+      } else {
+        const { cards, origin, columns, columnGap, rowGap, measuredHeights } = options;
+        if (cards || origin || columns !== void 0)
+          throw new Error("Card selection, origin and column count require serpentine mode.");
+        const [board, { before }] = await Promise.all([
+          api.getBoard(handle),
+          api.operations.geometry(handle, { measuredHeights })
+        ]);
+        plan = { moves: arrange(board, before, workflow, columnGap, rowGap), estimatedCards: before.estimatedCards };
+      }
       if (action === "plan") return ok(plan);
       return ok(plan.moves.length ? await api.operations.place(handle, plan.moves) : { placed: 0 });
     })
@@ -23197,6 +23242,13 @@ var BoardOperations = class {
     return this.worker.hybridflowRequest(
       "POST",
       boardPath(handle) + "/layout/plan",
+      request
+    );
+  }
+  geometry(handle, request) {
+    return this.worker.hybridflowRequest(
+      "POST",
+      boardPath(handle) + "/geometry",
       request
     );
   }
