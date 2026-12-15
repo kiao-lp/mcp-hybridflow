@@ -21865,6 +21865,7 @@ var TYPE = external_exports.enum([
   "start",
   "shutdown",
   "scheduler",
+  "harness-usage",
   "bitbucket-pr-status",
   "bitbucket-commit-status",
   "gateway",
@@ -21906,6 +21907,12 @@ var SETTINGS = external_exports.object({
 }).strict().describe("Execution settings; whole replacement, including runner and extra.");
 var AT = external_exports.string().describe("Scheduler local YYYY-MM-DDTHH:mm or value reference. Alternative to duration. Empty clears.");
 var DURATION = external_exports.string().describe("Scheduler positive h/m/s/ms wait or value reference. Alternative to at. Empty clears.");
+var HARNESS_USAGE = external_exports.object({
+  harness: external_exports.string().trim().min(1).optional(),
+  windowMinutes: external_exports.number().int().positive().optional(),
+  operator: external_exports.enum([">=", "<="]).optional(),
+  percent: external_exports.number().int().min(0).max(100).optional()
+}).strict().describe("Harness usage event. Replace the whole condition. All four fields are needed to play. Compare percent used for a limit offered by this harness.");
 var PULL_REQUEST_ID = external_exports.string().describe("Bitbucket PR number, workspace/repository#number or value reference. Empty clears.");
 var PULL_REQUEST_STATUS = external_exports.union([external_exports.enum(["OPEN", "MERGED", "DECLINED", "SUPERSEDED", ""]), VALUE_REFERENCE]).describe("Bitbucket pull request status to wait for, or value reference. Empty clears.");
 var COMMIT_ID = external_exports.string().describe("Bitbucket Git hash, workspace/repository@hash or value reference. Empty clears.");
@@ -21955,6 +21962,7 @@ var CARD_FIELDS = {
   settings: SETTINGS.optional(),
   at: AT.optional(),
   duration: DURATION.optional(),
+  harnessUsage: HARNESS_USAGE.optional(),
   pullRequestId: PULL_REQUEST_ID.optional(),
   pullRequestStatus: PULL_REQUEST_STATUS.optional(),
   commitId: COMMIT_ID.optional(),
@@ -22024,6 +22032,8 @@ function validateCard(node) {
   if (node.routes?.some((r) => !branches.includes(r.flowNode)))
     fail("Each route must target a linked successor.");
   if (node.at && node.duration) fail("Choose one scheduler time or duration.");
+  if (node.harnessUsage && type !== "harness-usage") fail("Only Harness usage events take a usage condition.");
+  if (node.harnessUsage?.windowMinutes && !node.harnessUsage.harness) fail("Choose a harness for this limit.");
   if (node.assignee?.trim() && type !== "human") fail("Only Human tasks have an assignee.");
   if (node.multiPartTemplate && type !== "ai" && type !== "human")
     fail("Only tasks have description templates.");
