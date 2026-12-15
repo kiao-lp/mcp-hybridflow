@@ -6896,7 +6896,7 @@ import { pathToFileURL } from "url";
 // package.json
 var package_default = {
   name: "kiao-mcp",
-  version: "2.7.0",
+  version: "2.8.0",
   private: true,
   type: "module",
   bin: {
@@ -21948,6 +21948,7 @@ var CARD_FIELDS = {
   description: external_exports.string().optional().describe("Short plain-text description of a Role card. An empty string clears it."),
   outputType: OUTPUT_TYPE.optional(),
   body: BODY.optional(),
+  assignee: external_exports.string().optional().describe("Human task only. Name or role displayed on the card. Empty clears."),
   multiPartTemplate: external_exports.boolean().optional().describe("Treat the task body as a multi-part TemplateLang template when copied for instantiation."),
   criteria: CRITERIA.optional(),
   complexity: COMPLEXITY.optional(),
@@ -22023,6 +22024,7 @@ function validateCard(node) {
   if (node.routes?.some((r) => !branches.includes(r.flowNode)))
     fail("Each route must target a linked successor.");
   if (node.at && node.duration) fail("Choose one scheduler time or duration.");
+  if (node.assignee?.trim() && type !== "human") fail("Only Human tasks have an assignee.");
   if (node.multiPartTemplate && type !== "ai" && type !== "human")
     fail("Only tasks have description templates.");
 }
