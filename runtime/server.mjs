@@ -6896,7 +6896,7 @@ import { pathToFileURL } from "url";
 // package.json
 var package_default = {
   name: "kiao-mcp",
-  version: "2.8.0",
+  version: "2.9.0",
   private: true,
   type: "module",
   bin: {
