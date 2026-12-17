@@ -6896,7 +6896,7 @@ import { pathToFileURL } from "url";
 // package.json
 var package_default = {
   name: "kiao-mcp",
-  version: "2.9.0",
+  version: "2.10.0",
   private: true,
   type: "module",
   bin: {
@@ -21841,9 +21841,61 @@ var guard = (fn) => async (args) => {
   }
 };
 
+// ../../reference/kiao-worker/dist/utils.js
+var HYBRIDFLOW_BOARDS = "/hybridflow/boards";
+var hybridflowLinkOf = (board, flowNodeId) => {
+  const base = `${HYBRIDFLOW_BOARDS}/${encodeURIComponent(board)}`;
+  return flowNodeId === void 0 ? base : `${base}/flow-nodes/${encodeURIComponent(flowNodeId)}`;
+};
+var parseHybridflowLink = (link) => {
+  if (!link.startsWith(HYBRIDFLOW_BOARDS + "/")) return null;
+  const parts = link.slice(HYBRIDFLOW_BOARDS.length + 1).split("/");
+  const [board, kind, id] = parts;
+  if (!/^[a-z0-9]+(-[a-z0-9]+)*$/.test(board)) return null;
+  if (parts.length === 1) return { board };
+  if (parts.length !== 3 || kind !== "flow-nodes" || !/^[a-zA-Z0-9_-]+$/.test(id)) return null;
+  return { board, flowNodeId: id };
+};
+
+// src/hybridflow/links.ts
+function cardAddress(handle, id) {
+  if (!id.startsWith("/")) {
+    if (!handle) throw new Error("Supply handle with a card ID, or pass a full Hybridflow node link as id.");
+    return { handle, id };
+  }
+  const target = parseHybridflowLink(id);
+  if (!target?.flowNodeId) throw new Error("Expected a Hybridflow flow node link.");
+  if (handle && handle !== target.board) throw new Error("The flow node link and board handle disagree.");
+  return { handle: target.board, id: target.flowNodeId };
+}
+function cardGuard(fn) {
+  return guard(async (args) => fn({ ...args, ...cardAddress(args.handle, args.id) }));
+}
+async function boardSlug(api, handle) {
+  if (!/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i.test(handle)) return handle;
+  const { boards } = await api.listBoards(true);
+  return boards.find((board) => board.id === handle)?.slug ?? handle;
+}
+var linkedBoard = (board) => ({ ...board, link: hybridflowLinkOf(board.slug) });
+var linkedNode = (slug, node) => ({ ...node, link: hybridflowLinkOf(slug, node.id) });
+var linkedSnapshot = (snapshot) => ({
+  ...snapshot,
+  board: linkedBoard(snapshot.board),
+  flowNodes: snapshot.flowNodes.map((node) => linkedNode(snapshot.board.slug, node))
+});
+
 // src/hybridflow/schemas.ts
-var HANDLE = external_exports.string().trim().min(1).describe("Board slug or id from board_list/board_create.");
-var CARD_ID = external_exports.string().describe("Card id from board_get.");
+var HANDLE = external_exports.string().trim().min(1).transform((value, ctx) => {
+  if (!value.startsWith("/")) return value;
+  const target = parseHybridflowLink(value);
+  if (target && !target.flowNodeId) return target.board;
+  ctx.addIssue({ code: "custom", message: "Expected a Hybridflow board link." });
+  return external_exports.NEVER;
+}).describe("Board slug, ID or Hybridflow board link from board_list or hybridflow_search.");
+var CARD_TARGET = {
+  handle: HANDLE.optional().describe("Board slug, ID or board link. Omit when id is a Hybridflow node link."),
+  id: external_exports.string().trim().min(1).describe("Hybridflow node link, or a card ID with handle.")
+};
 var WORKFLOW_ID = external_exports.string().describe("Workflow id from board_get.");
 var AGENT_ID = external_exports.string().describe("Managed agent id from agent_list.");
 var GROUP_DESCRIPTION = external_exports.string().optional().describe("Short description used to find this board or workflow.");
@@ -22043,13 +22095,23 @@ function validateCard(node) {
 import { createHash } from "crypto";
 
 // ../../reference/kiao-worker/dist/template-lang.js
+var extractName = (path) => {
+  if (!path) return "";
+  const cleanPath = path.length > 1 && path.endsWith("/") ? path.slice(0, -1) : path;
+  const parts = cleanPath.split("/");
+  return parts.pop() || "";
+};
 var ENUM_TYPE = "enum";
-var kiaoFieldOf = (obj, field) => {
+var FILE_TYPE = "file";
+var kiaoFieldOf = (obj, field, type = obj.type) => {
   if (field === "object") return void 0;
   const direct = obj[field];
   if (direct !== void 0) return typeof direct === "object" ? void 0 : direct;
-  const nested = obj.object;
-  if (nested !== void 0 && typeof nested === "object") return nested[field];
+  const grouped = typeof obj.object === "object" ? obj.object?.[field] : void 0;
+  if (grouped !== void 0) return grouped;
+  if (type === FILE_TYPE && field === "name" && typeof obj.value === "string") {
+    return extractName(obj.value) || obj.value;
+  }
   return void 0;
 };
 var EXPRESSION = /(\\)?\$\{(.*?)\}/g;
@@ -22106,10 +22168,10 @@ var kbElInstantiateText = (heap, text, unresolved) => {
   const expanding = /* @__PURE__ */ new Set();
   const expand = (source) => source.replace(EXPRESSION, (match, escaped, expression) => {
     if (escaped) return match.slice(1);
-    const { key, field } = kbElExprParse(expression);
+    const { key, field, type } = kbElExprParse(expression);
     if (!key.trim()) return match;
     const object3 = Object.prototype.hasOwnProperty.call(heap, key) ? heap[key] : void 0;
-    const value = object3 && kiaoFieldOf(object3, field || "value");
+    const value = object3 && kiaoFieldOf(object3, field || "value", type);
     if (typeof value !== "string" || expanding.has(expression)) {
       unresolved?.(expression);
       return match;
@@ -22569,14 +22631,17 @@ async function instantiate(api, args) {
     });
     return {
       board: board.slug,
+      link: hybridflowLinkOf(board.slug),
       id: board.id,
       workflows: workflows.map((w) => ({ id: w.id, name: w.name })),
-      cards: flowNodes2.map(identity)
+      cards: flowNodes2.map((node) => linkedNode(board.slug, identity(node)))
     };
   }
+  const slug = await boardSlug(api, destination);
+  const card = (node) => linkedNode(slug, identity(node));
   if (filled.kind === "workflow") {
     const { workflow, flowNodes: flowNodes2 } = await api.pasteWorkflow(destination, filled.clipboard, args.spot);
-    return { board: destination, workflow: workflow.id, cards: flowNodes2.map(identity) };
+    return { board: destination, workflow: workflow.id, cards: flowNodes2.map(card) };
   }
   const { flowNodes } = await api.operations.pasteCards(
     destination,
@@ -22584,18 +22649,19 @@ async function instantiate(api, args) {
     args.destinationWorkflow,
     args.spot
   );
-  return { board: destination, cards: flowNodes.map(identity) };
+  return { board: destination, cards: flowNodes.map(card) };
 }
 var identity = ({ id, title }) => ({ id, title });
 
 // src/hybridflow/layout.ts
 function outline({ board, cursor, workflows, flowNodes }) {
   return {
-    board: { id: board.id, name: board.name, description: board.description, slug: board.slug, revision: board.revision },
+    board: { id: board.id, link: hybridflowLinkOf(board.slug), name: board.name, description: board.description, slug: board.slug, revision: board.revision },
     cursor,
     workflows: workflows.map(({ id, name, description, revision }) => ({ id, name, description, revision })),
     cards: flowNodes.map((n) => ({
       id: n.id,
+      link: hybridflowLinkOf(board.slug, n.id),
       title: n.title,
       type: n.type,
       status: n.status,
@@ -22707,7 +22773,7 @@ function registerOperatorTools(server, api) {
   server.registerTool(
     "hybridflow_search",
     {
-      description: "Find boards, workflows and cards by name, id, board or workflow description, or card text. Filter by board, type, status or exact tag. Follow nextOffset.",
+      description: "Find boards, workflows and cards by name, id, board or workflow description, or card text. Board and card hits include Hybridflow links. Filter by board, type, status or exact tag. Follow nextOffset.",
       inputSchema: {
         query: external_exports.string().optional(),
         kind: external_exports.enum(["board", "workflow", "card"]).optional(),
@@ -22823,28 +22889,26 @@ function registerOperatorTools(server, api) {
     {
       description: "Check runner configuration without playing. Compile CEL routes, render requested texts against nested context, optionally select a route with sample input.",
       inputSchema: {
-        handle: HANDLE,
-        id: CARD_ID,
+        ...CARD_TARGET,
         text: external_exports.array(external_exports.string()).optional(),
         input: external_exports.unknown().optional(),
         output: external_exports.unknown().optional().describe("Sample to validate against the task output schema."),
         evaluateRoutes: external_exports.boolean().optional().describe("Select an exclusive gateway route using sample input.")
       }
     },
-    guard(async ({ handle, id, ...request }) => ok(await api.operations.checkCard(handle, id, request)))
+    cardGuard(async ({ handle, id, ...request }) => ok(await api.operations.checkCard(handle, id, request)))
   );
   server.registerTool(
     "board_submit_human",
     {
       description: "Save a supplied Human response as done, validating its output schema. Returns the successor for explicit handoff.",
       inputSchema: {
-        handle: HANDLE,
-        id: CARD_ID,
+        ...CARD_TARGET,
         output: external_exports.unknown(),
         ifMatch: external_exports.number().int().positive().optional()
       }
     },
-    guard(
+    cardGuard(
       async ({ handle, id, output, ifMatch }) => ok(await api.operations.submitHuman(handle, id, output, ifMatch))
     )
   );
@@ -22860,9 +22924,9 @@ function registerOperatorTools(server, api) {
     "run_start",
     {
       description: "Play a card and its chain on this worker. Returns a run id. predecessorId identifies a completed arrival, including at an exclusive join.",
-      inputSchema: { handle: HANDLE, id: CARD_ID, name: ID.optional(), predecessorId: ID.optional() }
+      inputSchema: { ...CARD_TARGET, name: ID.optional(), predecessorId: ID.optional() }
     },
-    guard(async ({ handle, id, name, predecessorId }) => {
+    cardGuard(async ({ handle, id, name, predecessorId }) => {
       const { run } = await api.operations.start(handle, id, name, predecessorId);
       if (!run) return ok({ run: null });
       const { flowNodes, ...summary } = run;
@@ -22923,14 +22987,13 @@ function registerOperatorTools(server, api) {
     {
       description: "List execution provenance newest first. Include detail for the full agent configurations on this page.",
       inputSchema: {
-        handle: HANDLE,
-        id: CARD_ID,
+        ...CARD_TARGET,
         limit: LIMIT,
         offset: OFFSET,
         detail: external_exports.boolean().optional()
       }
     },
-    guard(
+    cardGuard(
       async ({ handle, id, offset = 0, limit = 25, detail }) => ok(await api.operations.executions(handle, id, offset, limit, detail))
     )
   );
@@ -22944,11 +23007,11 @@ function registerHybridflowTools(server, hybridflow) {
     inputSchema: { id: external_exports.string().optional().describe("Read one schema by id.") }
   }, guard(async ({ id }) => ok(id ? await hybridflow.operations.schemaValue(id) : await hybridflow.listSchemaValues())));
   server.registerTool("board_list", {
-    description: "List board names and handles; use the returned handle for board operations.",
+    description: "List boards with their Hybridflow links. Use link as handle for board operations.",
     inputSchema: {
       archived: external_exports.boolean().optional().describe("Include archived boards; default false.")
     }
-  }, guard(async ({ archived }) => ok(await hybridflow.listBoards(archived ?? false))));
+  }, guard(async ({ archived }) => ok({ boards: (await hybridflow.listBoards(archived ?? false)).boards.map(linkedBoard) })));
   server.registerTool("board_create", {
     description: "Create a board and return its full snapshot with the new handle. Name must be free.",
     inputSchema: {
@@ -22959,13 +23022,13 @@ function registerHybridflowTools(server, hybridflow) {
       files: GROUP_FILES,
       values: GROUP_VALUES
     }
-  }, guard(async ({ name, ...fields }) => ok(await hybridflow.createBoard(name, fields))));
+  }, guard(async ({ name, ...fields }) => ok(linkedSnapshot(await hybridflow.createBoard(name, fields)))));
   server.registerTool("board_get", {
     description: "Read a board snapshot with cards, workflows with saved values, revisions and cursor. Start edits here. See the hybridflow skill for design guidance.",
     inputSchema: { handle: HANDLE, view: external_exports.enum(["outline", "full"]).optional().describe("outline returns compact topology, revisions and geometry. Default full.") }
   }, guard(async ({ handle, view }) => {
     const board = await hybridflow.getBoard(handle);
-    return ok(view === "outline" ? outline(board) : board);
+    return ok(view === "outline" ? outline(board) : linkedSnapshot(board));
   }));
   server.registerTool("board_copy", {
     description: "Export a whole board as portable Dashboard clipboard JSON, including workflows, cards and saved values.",
@@ -22989,10 +23052,11 @@ function registerHybridflowTools(server, hybridflow) {
     if (source && clipboard) throw new Error("Supply exactly one of source or clipboard.");
     const snapshot = source ? await hybridflow.operations.copyBoard(source) : clipboard;
     if (!snapshot) throw new Error("Supply a source board or its clipboard JSON.");
-    return ok(await hybridflow.operations.pasteBoardClipboard(snapshot, name, folderId));
+    const { board } = await hybridflow.operations.pasteBoardClipboard(snapshot, name, folderId);
+    return ok({ board: linkedBoard(board) });
   }));
   server.registerTool("board_patch", {
-    description: "Edit board context, rename, archive or restore. The handle stays stable.",
+    description: "Edit board context, rename, archive or restore. The board ID stays stable. Use the returned link after a rename.",
     inputSchema: {
       handle: HANDLE,
       name: external_exports.string().optional().describe("New unique name."),
@@ -23002,13 +23066,13 @@ function registerHybridflowTools(server, hybridflow) {
       archive: external_exports.boolean().optional().describe("Archive or restore the board."),
       ifMatch: IF_MATCH
     }
-  }, guard(async ({ handle, ifMatch, ...patch }) => ok(await hybridflow.patchBoard(handle, patch, ifMatch))));
+  }, guard(async ({ handle, ifMatch, ...patch }) => ok(linkedBoard(await hybridflow.patchBoard(handle, patch, ifMatch)))));
   server.registerTool("board_delete", {
     description: "Permanently delete the board and its cards and workflows.",
     inputSchema: { handle: HANDLE }
   }, guard(async ({ handle }) => ok(await hybridflow.deleteBoard(handle))));
   server.registerTool("board_add_cards", {
-    description: "Create cards in order and return their ids. Read hybridflow references/cards.md for fields and references/structured-data.md for handoffs.",
+    description: "Create cards in order and return their IDs and links. Read hybridflow references/cards.md for fields and references/structured-data.md for handoffs.",
     inputSchema: {
       handle: HANDLE,
       flowNodes: external_exports.array(external_exports.object({
@@ -23018,24 +23082,24 @@ function registerHybridflowTools(server, hybridflow) {
         type: TYPE
       }).strict()).min(1),
       validateOnly: external_exports.boolean().optional().describe("Run store authoring checks without creating cards."),
-      compact: external_exports.boolean().optional().describe("Return only ids, revisions and batch keys.")
+      compact: external_exports.boolean().optional().describe("Return IDs, links, revisions and batch keys.")
     }
   }, guard(async ({ handle, flowNodes, validateOnly, compact }) => {
     const { nodes, keys } = authorCards(flowNodes);
     if (validateOnly) return ok(await hybridflow.operations.validateCards(handle, nodes));
+    const slug = await boardSlug(hybridflow, handle);
     const created = await hybridflow.createFlowNodes(handle, nodes);
-    if (compact) return ok({ flowNodes: created.flowNodes.map(({ id, revision }) => ({ id, revision })), keys });
-    return ok(Object.keys(keys).length ? { ...created, keys } : created);
+    const cards = created.flowNodes.map((node) => linkedNode(slug, compact ? { id: node.id, revision: node.revision } : node));
+    return ok({ ...created, flowNodes: cards, ...compact || Object.keys(keys).length ? { keys } : {} });
   }));
   server.registerTool("board_get_card", {
     description: "Read one card, including its revision, stored output and current run claim.",
-    inputSchema: { handle: HANDLE, id: CARD_ID }
-  }, guard(async ({ handle, id }) => ok(await hybridflow.getFlowNode(handle, id))));
+    inputSchema: CARD_TARGET
+  }, cardGuard(async ({ handle, id }) => ok(linkedNode(await boardSlug(hybridflow, handle), await hybridflow.getFlowNode(handle, id)))));
   server.registerTool("board_patch_card", {
     description: "Patch named card fields. Nested objects and arrays are replaced whole; preserve their other entries. Read first and send ifMatch. Unknown and read-only fields are refused. To finish the AI task you are executing, use a fenced task-status block in your final reply with done, blocked or error. The runner applies that status.",
     inputSchema: {
-      handle: HANDLE,
-      id: CARD_ID,
+      ...CARD_TARGET,
       patch: external_exports.object({
         ...CARD_FIELDS,
         clearComplexity: external_exports.boolean().optional().describe("Clear the estimate."),
@@ -23044,26 +23108,28 @@ function registerHybridflowTools(server, hybridflow) {
       }).strict().describe("Fields to change; omit unchanged fields."),
       ifMatch: IF_MATCH
     }
-  }, guard(async ({ handle, id, patch, ifMatch }) => ok(await hybridflow.patchFlowNode(handle, id, patch, ifMatch))));
+  }, cardGuard(async ({ handle, id, patch, ifMatch }) => ok(linkedNode(await boardSlug(hybridflow, handle), await hybridflow.patchFlowNode(handle, id, patch, ifMatch)))));
   server.registerTool("board_delete_cards", {
     description: "Permanently delete cards and remove incoming links. Deleted schema ids remain on task output references; repair affected tasks before Play.",
     inputSchema: {
       handle: HANDLE,
-      flowNodes: external_exports.array(external_exports.string()).describe("The card ids to remove.")
+      flowNodes: external_exports.array(external_exports.string()).describe("Card IDs or node links on this board.")
     }
-  }, guard(async ({ handle, flowNodes }) => ok(await hybridflow.deleteFlowNodes(handle, flowNodes))));
+  }, guard(async ({ handle, flowNodes }) => ok(await hybridflow.deleteFlowNodes(handle, flowNodes.map((id) => cardAddress(handle, id).id)))));
   server.registerTool("board_chain_card", {
     description: "Link cards. Empty clears outgoing links. A target adds a branch on gateways and limiters or replaces the successor of a system script. See hybridflow references/chains.md.",
     inputSchema: {
-      handle: HANDLE,
-      id: CARD_ID,
-      flowNode: external_exports.string().describe("Successor card id; empty unlinks.")
+      ...CARD_TARGET,
+      flowNode: external_exports.string().describe("Successor ID or node link on this board. Empty unlinks.")
     }
-  }, guard(async ({ handle, id, flowNode }) => ok(await hybridflow.chainFlowNode(handle, id, flowNode))));
+  }, cardGuard(async ({ handle, id, flowNode }) => ok(linkedNode(
+    await boardSlug(hybridflow, handle),
+    await hybridflow.chainFlowNode(handle, id, cardAddress(handle, flowNode).id)
+  ))));
   server.registerTool("board_card_usage", {
     description: "Read accumulated card usage reports, token counts and known costs.",
-    inputSchema: { handle: HANDLE, id: CARD_ID }
-  }, guard(async ({ handle, id }) => ok(await hybridflow.getFlowNodeUsage(handle, id))));
+    inputSchema: CARD_TARGET
+  }, cardGuard(async ({ handle, id }) => ok(await hybridflow.getFlowNodeUsage(handle, id))));
   server.registerTool("workflow_create", {
     description: "Create a workflow group and assign cards. Already-grouped cards move into it.",
     inputSchema: {
@@ -23233,14 +23299,15 @@ var BoardOperations = class {
     this.worker = worker;
   }
   worker;
-  search({ query, archived, limit, offset, ...filters }) {
-    return this.worker.hybridflowRequest("GET", "/search", void 0, {
+  async search({ query, archived, limit, offset, ...filters }) {
+    const result = await this.worker.hybridflowRequest("GET", "/search", void 0, {
       ...filters,
       q: query,
       archived: archived ? "1" : void 0,
       limit: limit?.toString(),
       offset: offset?.toString()
     });
+    return { ...result, hits: result.hits.map((hit) => hit.kind === "workflow" ? hit : { ...hit, link: hybridflowLinkOf(hit.board, hit.kind === "card" ? hit.id : void 0) }) };
   }
   validateCards(handle, flowNodes) {
     return this.worker.hybridflowRequest(
