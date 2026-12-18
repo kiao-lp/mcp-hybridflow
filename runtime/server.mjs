@@ -36408,7 +36408,8 @@ var logDirectory = () => {
   return resolve(env("KIAO_MCP_LOG_DIR", join(packageRoot, "logs", "kiao-mcp")));
 };
 var loadConfig = () => ({
-  workerUrl: env("WORKER_URL", "http://127.0.0.1:8080"),
+  // Give the startup log and every client the same host that fetch will use.
+  workerUrl: new URL(env("WORKER_URL", "http://127.0.0.1:8080")).href,
   accessToken: env("KIAO_MCP_ACCESS_TOKEN", ""),
   noAuth: process.env.KIAO_MCP_NO_AUTH === "true" || process.env.KIAO_MCP_NO_AUTH === "1",
   logDir: logDirectory(),
