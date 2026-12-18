@@ -6930,7 +6930,7 @@ var package_default = {
     "kiao-worker": "file:../../reference/kiao-worker",
     tsup: "^9.0.0",
     typescript: "^6.0.3",
-    vitest: "^2.0.0"
+    vitest: "~4.1.12"
   }
 };
 
