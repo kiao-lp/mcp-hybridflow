@@ -37596,18 +37596,18 @@ var SIZE = external_exports.object({
 var STATUS = external_exports.enum(["draft", "ready", "todo", "blocked", "running", "waiting-refresh", "interrupted", "done", "error"]).describe("Work state; ready offers Play. Never manufacture running or waiting-refresh.");
 var ON_SUCCESS = external_exports.object({
   flowNode: external_exports.string().optional().describe("Single successor card id; empty unlinks."),
-  flowNodes: external_exports.array(external_exports.string()).optional().describe("Ordered successor ids for gateways and limiters, or at most one id for a system script."),
+  flowNodes: external_exports.array(external_exports.string()).optional().describe("Ordered successor ids for gateways and limiters, or at most one id for a script."),
   mode: external_exports.enum(["end", "continue"]).optional().describe("AI conversation handover; default end."),
   compact: external_exports.boolean().optional().describe("Compact the AI conversation after success.")
 }).strict().describe("Whole replacement; preserve other options. See hybridflow references/chains.md.");
 var ROUTES = external_exports.array(
   external_exports.object({
     condition: external_exports.string().describe(
-      "Exclusive gateway CEL condition or system script exit code as a decimal string from 0 to 255."
+      "Exclusive gateway CEL condition or script exit code as a decimal string from 0 to 255."
     ),
     flowNode: external_exports.string().describe("Successor card id from onSuccess.flowNodes.")
   }).strict()
-).describe("Replaces all routes. Exclusive gateways take the first true condition. System scripts match the exit code.");
+).describe("Replaces all routes. Exclusive gateways take the first true condition. Scripts match the exit code.");
 var IF_MATCH = external_exports.number().int().optional().describe("Revision from the read; send for derived writes. On 409, read again.");
 var CARD_FIELDS = {
   title: external_exports.string().optional().describe("Card name; AI prompt fallback if body is empty."),
@@ -37634,8 +37634,12 @@ var CARD_FIELDS = {
   pullRequestStatus: PULL_REQUEST_STATUS.optional(),
   commitId: COMMIT_ID.optional(),
   commitStatus: COMMIT_STATUS.optional(),
-  script: external_exports.string().optional().describe("Source for /bin/sh on the worker. Empty clears."),
-  timeoutSeconds: external_exports.number().int().positive().max(2147483647).optional().describe("System Script timeout in seconds. Defaults to 300 on creation."),
+  scriptType: external_exports.enum(["system", "python", "nodejs"]).optional().describe("Interpreter for a system-script card. Defaults to system (/bin/sh). Python uses python3 and Node.js uses node."),
+  script: external_exports.string().optional().describe("Script source. Empty clears."),
+  workingFolder: external_exports.string().optional().describe("Script working directory as a DCMS link or context reference. Empty uses the DCMS root."),
+  containerProfile: external_exports.string().optional().describe("Worker execution profile ID. For Python this selects the interpreter environment and packages. Empty uses the worker host."),
+  environment: external_exports.record(external_exports.string(), external_exports.string()).optional().describe("Script environment variable names and value templates. Replaces the whole map. Use {} to clear."),
+  timeoutSeconds: external_exports.number().int().positive().max(2147483647).optional().describe("Script timeout in seconds. Defaults to 300 on creation."),
   maxPasses: MAX_PASSES.optional(),
   spot: SPOT.optional(),
   size: SIZE.optional(),
@@ -37693,9 +37697,9 @@ function validateCard(node2) {
   if (["shutdown", "note", "role", "value"].includes(type) && node2.onSuccess?.flowNode)
     fail("This type cannot have successors.");
   if (type === "limiter" && branches.length > 2) fail("A limiter accepts two branches.");
-  if (type === "system-script" && branches.length > 1) fail("A system script accepts one successor.");
+  if (type === "system-script" && branches.length > 1) fail("A script accepts one successor.");
   if (node2.routes?.length && type !== "exclusive-gateway" && type !== "system-script")
-    fail("Only exclusive gateways and system scripts accept routes.");
+    fail("Only exclusive gateways and scripts accept routes.");
   if (node2.routes?.some((r) => !branches.includes(r.flowNode)))
     fail("Each route must target a linked successor.");
   if (node2.at && node2.duration) fail("Choose one scheduler time or duration.");
@@ -38580,7 +38584,7 @@ function registerOperatorTools(server, api) {
   server.registerTool(
     "run_script_logs",
     {
-      description: "Read recorded System Script results, exit codes, stdout and stderr for a run on this worker.",
+      description: "Read recorded script results, exit codes, stdout and stderr for a run on this worker.",
       inputSchema: { id: ID.describe("Run id from run_start or run_inspect.") }
     },
     guard(async ({ id }) => ok(await api.operations.scriptLogs(id)))
@@ -38588,7 +38592,7 @@ function registerOperatorTools(server, api) {
   server.registerTool(
     "run_control",
     {
-      description: "Stop after the current turn or cancel a running System Script. Resume a suspended run, restart an ended run or forget it. Resume starts a turn by default.",
+      description: "Stop after the current turn or cancel a running script. Resume a suspended run, restart an ended run or forget it. Resume starts a turn by default.",
       inputSchema: {
         id: ID,
         action: external_exports.enum(["stop", "resume", "restart", "forget"]),
@@ -38732,7 +38736,7 @@ function registerHybridflowTools(server, hybridflow) {
     }
   }, guard(async ({ handle, flowNodes }) => ok(await hybridflow.deleteFlowNodes(handle, flowNodes.map((id) => cardAddress(handle, id).id)))));
   server.registerTool("board_chain_card", {
-    description: "Link cards. Empty clears outgoing links. A target adds a branch on gateways and limiters or replaces the successor of a system script. See hybridflow references/chains.md.",
+    description: "Link cards. Empty clears outgoing links. A target adds a branch on gateways and limiters or replaces the successor of a script. See hybridflow references/chains.md.",
     inputSchema: {
       ...CARD_TARGET,
       flowNode: external_exports.string().describe("Successor ID or node link on this board. Empty unlinks.")
@@ -38802,17 +38806,25 @@ function registerHybridflowTools(server, hybridflow) {
       workflows: external_exports.array(external_exports.string()).describe("The workflow ids to remove.")
     }
   }, guard(async ({ handle, workflows }) => ok(await hybridflow.deleteWorkflows(handle, workflows))));
+  const agentHarness = external_exports.enum(["claude", "codex", "muse", "pi", "vibe"]);
+  const supportedHarnesses = external_exports.array(agentHarness).min(1);
+  const legacyAgentFields = {
+    harness: agentHarness.optional().describe("Legacy single harness. Use harnesses for compatibility."),
+    profileId: external_exports.string().optional().describe("Legacy field. Choose a profile on the task."),
+    model: external_exports.string().optional().describe("Legacy field. Choose a model on the task."),
+    effort: external_exports.string().optional().describe("Legacy field. Choose reasoning effort on the task.")
+  };
   server.registerTool("agent_list", {
     description: "List installed agent repositories and latest publications. Select using the published description.",
     inputSchema: { compact: external_exports.boolean().optional().describe("Return selection fields without standing instructions.") }
   }, guard(async ({ compact }) => {
     const result = await hybridflow.listAgents();
     if (!compact) return ok(result);
-    return ok({ agents: result.agents.map(({ id, name, harness, revision, published }) => ({
+    return ok({ agents: result.agents.map(({ id, name, harness, harnesses, revision, published }) => ({
       id,
       name,
       harness: published?.harness ?? harness,
-      harnesses: published?.harnesses,
+      harnesses: published?.harnesses ?? harnesses,
       description: published?.description,
       version: published?.version,
       revision
@@ -38824,10 +38836,8 @@ function registerHybridflowTools(server, hybridflow) {
       repository: external_exports.string().optional().describe("Git repository URL for import or initialization."),
       importOnly: external_exports.boolean().optional().describe("Require an existing agent in this repository."),
       name: external_exports.string().optional().describe("Required for a new local agent."),
-      harness: external_exports.enum(["claude", "codex", "muse", "pi"]).optional().describe("Required for a new local agent."),
-      profileId: external_exports.string().optional().describe("Runner execution profile id; see the agents reference."),
-      model: external_exports.string().optional().describe("Model id. Required before native-agent publication."),
-      effort: external_exports.string().optional().describe("Default effort. Required before native-agent publication."),
+      ...legacyAgentFields,
+      harnesses: supportedHarnesses.optional().describe("Harnesses that can run the agent. Defaults to all supported harnesses."),
       instructions: external_exports.string().optional().describe("Standing instructions sent to turns."),
       description: external_exports.string().optional().describe("Selection guidance; not sent to turns.")
     }
@@ -38842,10 +38852,8 @@ function registerHybridflowTools(server, hybridflow) {
       id: AGENT_ID,
       patch: external_exports.object({
         name: external_exports.string().optional().describe("New unique name."),
-        harness: external_exports.enum(["claude", "codex", "muse", "pi"]).optional().describe("New engine."),
-        profileId: external_exports.string().optional().describe("New execution profile reference."),
-        effort: external_exports.string().optional().describe("New default effort."),
-        model: external_exports.string().optional().describe("New model, or empty for the CLI's own default."),
+        ...legacyAgentFields,
+        harnesses: supportedHarnesses.optional().describe("Replace the list of harnesses that can run the agent."),
         instructions: external_exports.string().optional().describe("New standing orders."),
         description: external_exports.string().optional().describe("Selection guidance; empty clears.")
       }).strict().describe("The fields to change."),
@@ -39185,8 +39193,9 @@ var HybridflowApi = class _HybridflowApi {
     if (agent.importOnly) throw new Error("Importing an existing agent requires its repository URL.");
     const name = agent.name?.trim();
     if (!name) throw new Error("An agent needs a name.");
-    const harness = agent.harness?.trim();
-    if (!harness) throw new Error("An agent needs a harness: claude, codex, muse or pi.");
+    if (agent.harness === void 0) return this.files.createAgent({ ...agent, name });
+    const harness = agent.harness.trim();
+    if (!harness) throw new Error("A supplied harness must not be empty.");
     return this.files.createAgent({ ...agent, name, harness });
   }
   /** Read one managed agent. */
